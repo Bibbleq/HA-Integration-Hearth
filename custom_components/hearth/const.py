@@ -271,3 +271,11 @@ SERVICE_UNDO_RESET: Final = "undo_reset"
 SERVICE_REFRESH_FORECAST: Final = "refresh_forecast"
 SERVICE_RECOMPUTE: Final = "recompute"
 SERVICE_BOOST: Final = "boost"
+
+# ------------------------------------------------------------- room profiles (D78)
+SUBENTRY_PROFILE: Final = "profile"
+CONF_PROFILE_NAME: Final = "name"
+CONF_PROFILE_SCHEDULES: Final = "schedules"
+CONF_PROFILE_NIGHT_TEMP: Final = "night_temperature"
+CONF_PROFILE_LEARNING: Final = "learn_from_manual_changes"
+CONF_PROFILE_SKIP: Final = "forecast_skip"

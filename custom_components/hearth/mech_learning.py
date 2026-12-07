@@ -441,6 +441,10 @@ class LearningMixin:
             # D47: Hearth stays out of the automation's way but does not learn from it
             self._ignore_override(now, kind, "automation")
             return
+        if not self.profile_learns:
+            # D78: a profile that does not learn (guests turning the dial) still stands Hearth down, and teaches it nothing
+            self._ignore_override(now, kind, "profile")
+            return
         self._record_override(now, kind, old_preset, new_preset, magnitude)
 
     def _record_override(self, now: datetime, kind: str, old_preset: str | None, new_preset: str | None, magnitude: float | None) -> None:
@@ -558,6 +562,9 @@ class LearningMixin:
             return
         if self.dormant:
             self._ignore_override(now, "boost", "dormant")
+            return
+        if not self.profile_learns:
+            self._ignore_override(now, "boost", "profile")  # D78: the stand-down above stands; no boost event, no hint
             return
         self._record_boost(now, timed.get("original_preset") or old_preset, wanted)
 
