@@ -919,6 +919,13 @@ says `restored: false`. `hearth.cancel_arrival` does the same at once. Either wa
 one event with `room: null` and `last: true` when the arrival ends with no room started, so Home Assistant can re-run its
 own away rules. Deep setback stays the single owner of the eco decision.
 
+**A VTherm that is away when it is due (D66).** Expiry, `cancel_arrival` and a room dropped from a new call all need to
+write to the thermostat. If it is unavailable or not ready at that moment the latch is kept, marked `ending` with the
+reason, and nothing is written or announced; when the VTherm is back the room is put back (as found, only if still as
+Hearth left it) and `hearth_arrival_expired` fires once, with that reason. The mark is persisted, so a restart in that
+state carries on, and the house-wide "nobody started" event waits for the rooms that are still to be put back. An ETA that
+moves later in the meantime cancels the put-back and the latch carries on. A hold does the same (D79).
+
 The global kill switch, a room's schedule or preheat switch turned off, observe on, a person's change, or any dormancy
 other than `paused` ends the latch without restoring. A person's change holds for as long as that arrival is live: an
 ETA sensor that calls `expect_arrival` again (a new request, same arrival) does not start the room over their change.
@@ -959,6 +966,8 @@ preheat would use for that preset); without it, at once. `hearth.clear_hold` end
 - It acts in a paused house (preset and adaptive writes only) and survives the pause ending (D46 amended by D71). A hold
   that ends while the house is still paused puts the room back to what it found, as an arrival does, and fires
   `hearth_arrival_expired` as well as `hearth_hold_ended`; otherwise the schedule applies the current block.
+- A hold that runs out or is cleared in a paused house while the VTherm is unavailable or not ready is kept, marked
+  `ending`, until the VTherm is back; then it is put back and both events fire once (see D71, D66). Survives a restart.
 - An open window, safety or central frost make a hold wait, and it still ends at its own time. A person's change (or an
   automation's change on a room that is not paused) during a started hold ends it as an override (`why: override`)
   and is learnt as a normal override.

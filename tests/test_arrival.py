@@ -439,6 +439,82 @@ async def test_an_arrival_latch_is_put_back_after_a_scheduler_slot_writes_over_i
     assert after and set(after) == {"comfort"}, "the latch's preset was not put back"
 
 
+async def _started_room(hass, hass_storage, services, freezer):
+    """A paused room whose arrival preheat has started and whose VTherm has taken the comfort preset."""
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort"] and room.arrival_latch is not None
+    return today, room
+
+
+async def test_an_arrival_that_expires_while_the_vtherm_is_away_is_put_back_when_it_returns(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """Expiry used to forget the latch with nothing written and no event, leaving a paused house on comfort for good."""
+    today, room = await _started_room(hass, hass_storage, services, freezer)
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    freezer.move_to(local(today, 21, 58))
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))  # past the stay-warm time
+    assert room.arrival_latch is not None and room.arrival_latch["ending"] == "expired"
+    assert presets(services) == ["comfort"] and expired == []  # nothing can be written, nothing is announced yet
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)  # back, with the preset it had
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort", "eco"] and room.arrival_latch is None
+    assert len(expired) == 1 and expired[0].data["reason"] == "expired" and expired[0].data["restored"] is True and expired[0].data["last"] is True
+    await tick(hass, freezer, local(today, 22, 30))
+    assert presets(services) == ["comfort", "eco"] and len(expired) == 1  # once
+
+
+async def test_a_cancelled_arrival_waits_for_the_vtherm_too(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await _started_room(hass, hass_storage, services, freezer)
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await cancel(hass)
+    assert room.arrival_latch is not None and presets(services) == ["comfort"]
+    assert expired == []  # no early "last": the room is not back yet
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort", "eco"] and room.arrival_latch is None
+    assert len(expired) == 1 and expired[0].data["reason"] == "cancelled" and expired[0].data["restored"] is True and expired[0].data["room"] == "Living Room"
+
+
+async def test_a_put_back_that_is_waiting_for_the_vtherm_survives_a_restart(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await _started_room(hass, hass_storage, services, freezer)
+    entry = room.entry
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert room.arrival_latch["ending"] == "expired"
+    assert await hass.config_entries.async_reload(entry.entry_id)  # the whole thing restarts with the VTherm still away
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.arrival_latch is not None and presets(services) == ["comfort"] and expired == []
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort", "eco"] and room.arrival_latch is None
+    assert len(expired) == 1 and expired[0].data["reason"] == "expired"
+
+
+async def test_an_arrival_moved_later_while_the_vtherm_was_away_carries_on(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await _started_room(hass, hass_storage, services, freezer)
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert room.arrival_latch["ending"] == "expired"
+    await expect(hass, eta_minutes=120)  # the ETA moves later: 00:01
+    assert "ending" not in room.arrival_latch
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.arrival_latch is not None and presets(services) == ["comfort"]
+
+
 async def test_switching_preheat_off_ends_the_latch_without_restoring(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
     today, room = await paused_room(hass, hass_storage, services, freezer)
     await expect(hass, eta_minutes=360)

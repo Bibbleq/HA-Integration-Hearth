@@ -85,7 +85,7 @@ class HoldMixin:
         window = self._hold_window(hold)
         paused = self.dormant_reason == DORMANT_PAUSED
         started = bool(hold.get("started_at"))
-        if now >= window.until:
+        if now >= window.until or hold.get("ending"):  # "ending": cleared or run out while the VTherm was away; the put-back goes now if it can
             await self._end_hold(now, "expired")
             return
         if not self.global_active or self.observing:
@@ -179,10 +179,16 @@ class HoldMixin:
     async def _end_hold(self, now: datetime, why: str) -> None:
         """expired or cleared: while the house is still paused the room goes back to what the hold found and Home
         Assistant is told; otherwise the schedule applies whatever block is current."""
-        hold = self.mechanisms.pop("hold", None)
+        hold = self.hold_state
         if hold is None:
             return
         paused = self.dormant_reason == DORMANT_PAUSED
+        if paused and hold.get("restore") is not None and self._put_back_waits() and not self.observing and self.global_active:
+            if hold.get("started_at") or hold.get("carried_preset") is not None:
+                self._defer_put_back(hold, why, "hold")  # the VTherm is away: keep the hold until it can be put back
+                return
+        why = hold.get("ending") or why
+        self.mechanisms.pop("hold", None)
         restored = False
         # What Hearth left the room on: this hold's preset once it has started, else the preset of the hold it replaced
         # (a replacement that is still waiting carries that hold's restore record, and the room is still on its preset).

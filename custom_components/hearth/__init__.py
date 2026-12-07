@@ -147,7 +147,8 @@ class GlobalState:
 
     def _announce_when_nobody_started(self, reason: str) -> None:
         """Home Assistant's own away rules listen for `hearth_arrival_expired`, whether or not a Hearth room had started."""
-        if self._arrival_events == 0 and self.paused:
+        rooms = self.hass.data[DOMAIN]["rooms"].values()
+        if self._arrival_events == 0 and self.paused and not any(r.arrival_latch is not None for r in rooms):  # a room waiting for its VTherm announces it
             self.hass.bus.async_fire(
                 EVENT_ARRIVAL_EXPIRED,
                 {"room": None, "entry_id": None, "vtherm": None, "source": "arrival", "reason": reason, "restored": False, "last": True},
