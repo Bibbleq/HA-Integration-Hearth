@@ -62,6 +62,62 @@
       "already_configured": "This VTherm already has a Hearth room."
     }
   },
+  "config_subentries": {
+    "profile": {
+      "entry_type": "Profile",
+      "initiate_flow": {
+        "user": "Add profile"
+      },
+      "step": {
+        "user": {
+          "title": "Add a room profile",
+          "description": "A profile is a named, temporary way of using this room, such as Guests. Hearth only follows it while the room's profile select is set to it; an automation decides when.",
+          "data": {
+            "name": "Name",
+            "schedules": "Schedules",
+            "night_temperature": "Night temperature",
+            "learn_from_manual_changes": "Learn from manual changes",
+            "forecast_skip": "Forecast skip"
+          },
+          "data_description": {
+            "name": "Shown in the room's profile select. Normal is taken.",
+            "schedules": "The Scheduler schedules (switch.schedule_*) the room follows while this profile is on, instead of its normal ones. Hearth keeps them switched off and runs them itself.",
+            "night_temperature": "Optional. The eco temperature while the profile is on. Left empty, the room's normal eco is used. Hearth puts the old value back when the profile ends, if nobody has changed it since.",
+            "learn_from_manual_changes": "Off by default: a guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down either way.",
+            "forecast_skip": "Off by default: the profile's schedule is followed as written, with no forecast skip of the first morning block."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit the room profile",
+          "description": "A profile is a named, temporary way of using this room, such as Guests. Hearth only follows it while the room's profile select is set to it; an automation decides when.",
+          "data": {
+            "name": "Name",
+            "schedules": "Schedules",
+            "night_temperature": "Night temperature",
+            "learn_from_manual_changes": "Learn from manual changes",
+            "forecast_skip": "Forecast skip"
+          },
+          "data_description": {
+            "name": "Shown in the room's profile select. Normal is taken.",
+            "schedules": "The Scheduler schedules (switch.schedule_*) the room follows while this profile is on, instead of its normal ones. Hearth keeps them switched off and runs them itself.",
+            "night_temperature": "Optional. The eco temperature while the profile is on. Left empty, the room's normal eco is used. Hearth puts the old value back when the profile ends, if nobody has changed it since.",
+            "learn_from_manual_changes": "Off by default: a guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down either way.",
+            "forecast_skip": "Off by default: the profile's schedule is followed as written, with no forecast skip of the first morning block."
+          }
+        }
+      },
+      "error": {
+        "name_required": "Give the profile a name.",
+        "name_reserved": "Normal is the select's own option for no profile. Pick another name.",
+        "name_duplicate": "This room already has a profile with that name.",
+        "no_schedules": "Pick at least one Scheduler schedule.",
+        "night_above_band": "The night temperature must not exceed the room's comfort band maximum."
+      },
+      "abort": {
+        "reconfigure_successful": "The profile has been updated."
+      }
+    }
+  },
   "options": {
     "step": {
       "init": {
@@ -135,6 +191,11 @@
     }
   },
   "entity": {
+    "select": {
+      "profile": {
+        "name": "Profile"
+      }
+    },
     "switch": {
       "active": {
         "name": "Active"
@@ -510,6 +571,18 @@
     "scheduler_unsupported_action": {
       "title": "A Scheduler slot is not a preset change",
       "description": "Hearth room {room} cannot follow {entities}: {detail}. Hearth only follows slots that use the climate.set_preset_mode action with frost, eco, comfort or boost. Hearth is not applying the change."
+    },
+    "profile_day_conflict": {
+      "title": "Two schedules in a room profile claim the same day",
+      "description": "Profile {profile} of Hearth room {room} lists schedules that cover the same day ({detail}): {entities}. Hearth cannot follow it while it is on. Make each weekday belong to exactly one of the profile's schedules, or remove one from the profile."
+    },
+    "profile_shared_source": {
+      "title": "A schedule in a room profile also drives rooms not on Hearth",
+      "description": "Profile {profile} of Hearth room {room} lists {entities}, which also controls other climate entities that are not Hearth rooms with their schedule switch on ({detail}). Hearth does not switch it off while the profile is not in use and will not follow it. Split the schedule in the Scheduler card so each schedule only targets Hearth rooms, or turn on the schedule switch for those rooms."
+    },
+    "profile_unsupported_action": {
+      "title": "A slot in a room profile's schedule is not a preset change",
+      "description": "Profile {profile} of Hearth room {room} cannot follow {entities}: {detail}. Hearth only follows slots that use the climate.set_preset_mode action with frost, eco, comfort or boost."
     },
     "scheduler_source_enabled": {
       "title": "A Scheduler schedule is still on",

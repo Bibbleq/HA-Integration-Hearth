@@ -51,6 +51,10 @@ class SkipMixin:
     def preview(self) -> dict[str, Any]:
         return self.mechanisms.setdefault("preview", {})
 
+    def skip_enabled(self) -> bool:
+        """The forecast skip may act: its switch is on, and the profile in force (D78) has not turned it off."""
+        return self.enabled(SWITCH_SKIP) and self.profile_skips
+
     # ------------------------------------------------------------- forecast helpers
 
     def forecast_cache(self) -> ForecastCache:
@@ -129,7 +133,7 @@ class SkipMixin:
         if now > decision_time + late_window or now >= self.skip_end_time(today):
             self._mark_skip_decided(today, SkipDecision(False, "missed"), now)
             return
-        in_scope = self.enabled(SWITCH_SKIP) and not self.dormant and not self.standdown_active and not self.driving
+        in_scope = self.skip_enabled() and not self.dormant and not self.standdown_active and not self.driving
         decision = self._skip_decision_for(today, now, in_scope=in_scope, indoor=self.snapshot.current_temp)
         if decision.reason == "forecast_stale":
             # Fail toward heating normally, but keep trying for the late window in case a fetch lands.
@@ -178,7 +182,7 @@ class SkipMixin:
 
     async def _supervise_skip(self, now: datetime, today: date) -> None:
         skip = self.skip
-        if not self.enabled(SWITCH_SKIP):
+        if not self.skip_enabled():
             await self._end_skip(now, "disabled", restore=True)
             return
         recheck_at = local_at(today, self.const("skip_recheck_time"), "11:00")
@@ -260,7 +264,7 @@ class SkipMixin:
             "threshold": decision.threshold,
             "forecast_high": decision.forecast_high,
             "condition": decision.condition,
-            "skip_enabled": self.enabled(SWITCH_SKIP),
+            "skip_enabled": self.skip_enabled(),
         }
         # D56: computed_at moves only when the preview itself changes, so an unchanged preview is not rewritten
         # (and recorded) on every evaluation.
@@ -273,7 +277,7 @@ class SkipMixin:
         status = skip.get("status", SKIP_IDLE)
         if status in (SKIP_ACTIVE, SKIP_ABORTED):
             return status
-        if self.preview.get("likely") and self.enabled(SWITCH_SKIP):
+        if self.preview.get("likely") and self.skip_enabled():
             return SKIP_PREVIEW
         return SKIP_IDLE
 
