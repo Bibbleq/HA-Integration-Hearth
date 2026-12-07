@@ -149,6 +149,8 @@ DEFAULTS: Final[dict[str, object]] = {
     "daily_recompute_time": "00:10",  # local HH:MM
     "outdoor_sample_interval_min": 15,  # minutes between outdoor samples for the daily mean
     "poll_interval_min": 5,  # minutes between controller evaluations
+    "write_retry_s": 30,  # seconds before a write that failed is tried again (D82); doubles while it keeps failing, up to poll_interval_min
+    "write_failure_log_min": 15,  # minutes between warnings about a write that keeps failing (D82); the first and the recovery are always logged
     "outdoor_stale_min": 120,  # minutes without an outdoor reading before T_rm freezes
     # 4.2 forecast skip
     "solar_boost": 1.0,  # C: threshold discount for sunny forecasts on solar-gain rooms
