@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from .core.schedule_source import DEFAULT_SCHEDULE_SOURCE, SCHEDULE_SOURCES, SOURCE_EXPLICIT, SOURCE_NONE, SOURCE_SCHEDULER
 from .core.scheduler_source import (
     ISSUE_DAY_CONFLICT,
     ISSUE_SHARED_SOURCE,
@@ -21,6 +22,11 @@ from .core.scheduler_source import (
 )
 
 __all__ = [
+    "DEFAULT_SCHEDULE_SOURCE",
+    "SCHEDULE_SOURCES",
+    "SOURCE_EXPLICIT",
+    "SOURCE_NONE",
+    "SOURCE_SCHEDULER",
     "ISSUE_DAY_CONFLICT",
     "ISSUE_SHARED_SOURCE",
     "ISSUE_SOURCE_ENABLED",
@@ -55,6 +61,7 @@ CONF_WORKDAY: Final = "workday_entity_id"
 CONF_SCHEDULER_ENTITIES: Final = "scheduler_entity_ids"
 CONF_WARM_BY_PRESETS: Final = "warm_by_presets"
 CONF_SKIPPABLE_FIRST_MORNING: Final = "skippable_first_morning"
+CONF_SCHEDULE_SOURCE: Final = "schedule_source"  # D75: which schedule tool the room follows (SCHEDULE_SOURCES)
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"
@@ -79,6 +86,7 @@ TIER2_DEFAULTS: Final = {
     CONF_BEDTIME_DECISION_TIME: "21:30",
     CONF_WARM_BY_PRESETS: [PRESET_COMFORT, PRESET_BOOST],
     CONF_SKIPPABLE_FIRST_MORNING: True,
+    CONF_SCHEDULE_SOURCE: DEFAULT_SCHEDULE_SOURCE,
 }
 
 # ------------------------------------------------------------- Tier 1 entity defaults

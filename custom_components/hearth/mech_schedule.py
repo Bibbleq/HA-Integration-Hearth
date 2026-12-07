@@ -460,7 +460,7 @@ class ScheduleMixin:
         if sources := self.source_ids:
             raise ServiceValidationError(
                 f"{self.room_name} is driven by Scheduler entities ({', '.join(sources)}). "
-                "Clear the Scheduler entities option in the room settings to use an explicit schedule."
+                "Set the schedule source to explicit in the room settings to use an explicit schedule."
             )
         try:
             parsed = Schedule.parse(schedule)

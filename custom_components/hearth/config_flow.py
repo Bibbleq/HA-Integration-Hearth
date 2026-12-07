@@ -19,6 +19,7 @@ from .const import (
     CONF_BOOST_BASE_TEMP,
     CONF_OUTDOOR_SENSOR,
     CONF_ROOM_NAME,
+    CONF_SCHEDULE_SOURCE,
     CONF_SCHEDULER_ENTITIES,
     CONF_SKIP_DECISION_TIME,
     CONF_SKIP_END_TIME,
@@ -30,8 +31,10 @@ from .const import (
     CONF_WORKDAY,
     DOMAIN,
     SCHEDULE_PRESETS,
+    SCHEDULE_SOURCES,
     TIER2_DEFAULTS,
 )
+from .core.schedule_source import normalise_schedule_source
 
 
 def _time_default(value: str) -> str:
@@ -57,6 +60,13 @@ def _tier2_schema(current: dict[str, Any]) -> vol.Schema:
             ),
             vol.Optional(CONF_WORKDAY, description={"suggested_value": current.get(CONF_WORKDAY)}): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="binary_sensor", integration="workday")
+            ),
+            vol.Required(CONF_SCHEDULE_SOURCE, default=normalise_schedule_source(get(CONF_SCHEDULE_SOURCE))): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(SCHEDULE_SOURCES),
+                    translation_key="schedule_source",
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
             ),
             vol.Optional(
                 CONF_SCHEDULER_ENTITIES, description={"suggested_value": current.get(CONF_SCHEDULER_ENTITIES)}

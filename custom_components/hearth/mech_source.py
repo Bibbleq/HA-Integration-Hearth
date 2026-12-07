@@ -23,6 +23,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_SCHEDULE_SOURCE,
     CONF_SCHEDULER_ENTITIES,
     CONF_SKIPPABLE_FIRST_MORNING,
     CONF_VTHERM,
@@ -36,6 +37,7 @@ from .const import (
     SWITCH_SCHEDULE,
 )
 from .core.schedule import Schedule, ScheduleError, parse_time
+from .core.schedule_source import SOURCE_SCHEDULER, effective_schedule_source, normalise_schedule_source
 from .core.scheduler_source import Issue, SourceInput, derive_schedule
 from .hearth_call import async_call_service
 
@@ -75,6 +77,7 @@ class SchedulerSourceMixin:
     _src_unsub: CALLBACK_TYPE | None
     _src_applied: dict | None
     _took_over: bool
+    _taken_ids: list[str]
     _took_over_at: datetime | None
     _enabled_timer: CALLBACK_TYPE | None
     _source_reenabled_at: datetime | None
@@ -94,6 +97,7 @@ class SchedulerSourceMixin:
         self._src_unsub = None
         self._src_applied = None
         self._took_over = False
+        self._taken_ids = []
         self._took_over_at = None
         self._enabled_timer = None
         self._source_reenabled_at = None
@@ -109,18 +113,29 @@ class SchedulerSourceMixin:
     # ------------------------------------------------------------- config access
 
     @property
-    def source_ids(self) -> list[str]:
-        """The configured Scheduler entities, de-duplicated, in order."""
+    def configured_schedule_source(self) -> str:
+        """D75: the room's `schedule_source` option. A room saved before the option existed reads as `scheduler`."""
+        return normalise_schedule_source(self.option(CONF_SCHEDULE_SOURCE))
+
+    @property
+    def _stored_scheduler_ids(self) -> list[str]:
         raw = self.option(CONF_SCHEDULER_ENTITIES) or []
         if isinstance(raw, str):
             raw = [raw]
         return list(dict.fromkeys(str(e) for e in raw if e))
 
     @property
+    def source_ids(self) -> list[str]:
+        """The Scheduler entities this room follows, de-duplicated, in order. Empty unless the source is `scheduler`:
+        entities still stored under `explicit` are ignored (and never switched)."""
+        if self.configured_schedule_source != SOURCE_SCHEDULER:
+            return []
+        return self._stored_scheduler_ids
+
+    @property
     def schedule_source(self) -> str:
-        if self.source_ids:
-            return "scheduler"
-        return "explicit" if self.option("schedule") else "none"
+        """The single answer to "what is my schedule": scheduler, explicit or none (D75). A new source is added here."""
+        return effective_schedule_source(self.configured_schedule_source, self._stored_scheduler_ids, bool(self.option("schedule")))
 
     @property
     def source_blocked_reason(self) -> str | None:
@@ -400,12 +415,12 @@ class SchedulerSourceMixin:
                 return SHARED_PENDING
         return SHARED_BLOCKED
 
-    async def _call_sources(self, service: str) -> bool:
+    async def _call_sources(self, service: str, ids: list[str] | None = None) -> bool:
         """switch.<service> on every source that exists. Returns False if a call failed (retried next evaluation)."""
         ok = True
         if not self.hass.services.has_service("switch", service):
             await async_setup_component(self.hass, "switch", {})
-        for entity_id in self.source_ids:
+        for entity_id in self.source_ids if ids is None else ids:
             if self.hass.states.get(entity_id) is None:
                 continue
             try:
@@ -419,6 +434,7 @@ class SchedulerSourceMixin:
         if not await self._call_sources("turn_off"):
             return  # retried on the next evaluation
         self._took_over = True
+        self._taken_ids = list(self.source_ids)
         self._took_over_at = now
         self._diagnostic("scheduler_takeover", f"Hearth owns this room's schedule; switched off {', '.join(self.source_ids)}")
         self._arm_enabled_timer(now)
@@ -427,9 +443,13 @@ class SchedulerSourceMixin:
         self._cancel_enabled_timer()
         self._took_over = False
         self._took_over_at = None
-        await self._call_sources("turn_on")
+        # What Hearth switched off, not what the options say now: a room moved to `explicit`, or one whose Scheduler
+        # entities were changed, is reloaded with the new options already saved when it hands back.
+        taken = self._taken_ids or self.source_ids
+        self._taken_ids = []
+        await self._call_sources("turn_on", taken)
         self._set_issue(ISSUE_SOURCE_ENABLED, None)
-        self._diagnostic("scheduler_handback", f"Handed the room back to {', '.join(self.source_ids)} ({reason})")
+        self._diagnostic("scheduler_handback", f"Handed the room back to {', '.join(taken)} ({reason})")
 
     # ------------------------------------------------------------- "two brains" check
 
@@ -506,6 +526,7 @@ class SchedulerSourceMixin:
     def source_diagnostics(self) -> dict[str, Any]:
         return {
             "source": self.schedule_source,
+            "configured_source": self.configured_schedule_source,
             "entities": self.source_ids,
             "blocked_reason": self.source_blocked_reason,
             "took_over": self._took_over,
@@ -520,6 +541,8 @@ class SchedulerSourceMixin:
 async def async_remove_source_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Entry removed: switch the source schedules back on (Hearth is gone) and clear its repairs."""
     raw = entry.options.get(CONF_SCHEDULER_ENTITIES) or []
+    if normalise_schedule_source(entry.options.get(CONF_SCHEDULE_SOURCE)) != SOURCE_SCHEDULER:
+        raw = []  # `explicit`: Hearth never switched these, so there is nothing to give back
     for entity_id in dict.fromkeys(str(e) for e in raw if e):
         if hass.states.get(entity_id) is None:
             continue
