@@ -25,6 +25,7 @@ from .const import (
 from .core.forecast import SUNNY_CONDITIONS
 from .core.preheat import HeatingRun, WarmingModel, lead_minutes, preheat_start, warming_rate
 from .core.schedule import BlockInstance, Schedule, ScheduleError
+from .hearth_call import async_call_service
 from .mech_learning import STANDDOWN_TIMED_PRESET
 
 _LOGGER = logging.getLogger(__name__)
@@ -168,8 +169,8 @@ class ScheduleMixin:
             if key in cache:
                 continue
             try:
-                response = await self.hass.services.async_call(
-                    "workday", "check_date", {"entity_id": entity_id, "check_date": key}, blocking=True, return_response=True
+                response = await async_call_service(
+                    self.hass, "workday", "check_date", {"entity_id": entity_id, "check_date": key}, blocking=True, return_response=True
                 )
                 cache[key] = bool((response or {})[entity_id]["workday"])
             except Exception as err:  # noqa: BLE001 - a missing or broken workday sensor must not stop the schedule

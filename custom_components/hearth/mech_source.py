@@ -37,6 +37,7 @@ from .const import (
 )
 from .core.schedule import Schedule, ScheduleError, parse_time
 from .core.scheduler_source import Issue, SourceInput, derive_schedule
+from .hearth_call import async_call_service
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ class SchedulerSourceMixin:
             if state is None or state.state != STATE_ON:
                 continue
             try:
-                await self.hass.services.async_call("switch", "turn_off", {"entity_id": entity_id}, blocking=True)
+                await async_call_service(self.hass, "switch", "turn_off", {"entity_id": entity_id})
             except Exception as err:  # noqa: BLE001 - a failed Scheduler call must never take the controller down
                 ok = False
                 _LOGGER.warning("%s: switch.turn_off on %s failed: %s", self.room_name, entity_id, err)
@@ -408,7 +409,7 @@ class SchedulerSourceMixin:
             if self.hass.states.get(entity_id) is None:
                 continue
             try:
-                await self.hass.services.async_call("switch", service, {"entity_id": entity_id}, blocking=True)
+                await async_call_service(self.hass, "switch", service, {"entity_id": entity_id})
             except Exception as err:  # noqa: BLE001 - a failed Scheduler call must never take the controller down
                 ok = False
                 _LOGGER.warning("%s: switch.%s on %s failed: %s", self.room_name, service, entity_id, err)
@@ -523,7 +524,7 @@ async def async_remove_source_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
         if hass.states.get(entity_id) is None:
             continue
         try:
-            await hass.services.async_call("switch", "turn_on", {"entity_id": entity_id}, blocking=True)
+            await async_call_service(hass, "switch", "turn_on", {"entity_id": entity_id})
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Hearth: switch.turn_on on %s failed while removing the room: %s", entity_id, err)
     for key in ALL_ISSUES:
