@@ -151,3 +151,72 @@ boost:
             - valve
             - voice
             - automation
+expect_arrival:
+  fields:
+    eta_minutes:
+      selector:
+        number:
+          min: 0
+          max: 10080
+          unit_of_measurement: min
+          mode: box
+    arrive_at:
+      selector:
+        datetime:
+    rooms:
+      selector:
+        entity:
+          domain: climate
+          multiple: true
+    source:
+      selector:
+        text:
+    hold_minutes:
+      selector:
+        number:
+          min: 0
+          max: 1440
+          unit_of_measurement: min
+          mode: box
+cancel_arrival:
+hold:
+  fields:
+    rooms:
+      required: true
+      selector:
+        entity:
+          domain: climate
+          multiple: true
+    preset:
+      default: comfort
+      selector:
+        select:
+          options:
+            - frost
+            - eco
+            - comfort
+            - boost
+    until:
+      selector:
+        datetime:
+    minutes:
+      selector:
+        number:
+          min: 1
+          max: 10080
+          unit_of_measurement: min
+          mode: box
+    warm_by:
+      selector:
+        datetime:
+    reason:
+      selector:
+        text:
+clear_hold:
+  fields:
+    rooms:
+      required: true
+      selector:
+        entity:
+          domain: climate
+          multiple: true

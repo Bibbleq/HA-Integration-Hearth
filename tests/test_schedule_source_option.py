@@ -11,6 +11,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.hearth.const import (
     CONF_AFFECTED_PRESETS,
+    CONF_ARRIVAL_HOLD_MIN,
     CONF_BAND_MAX,
     CONF_BAND_MIN,
     CONF_BASE_TEMP,
@@ -77,6 +78,7 @@ def form_values(**extra) -> dict:
         CONF_SKIP_DECISION_TIME: "06:50:00",
         CONF_SKIP_END_TIME: "16:00:00",
         CONF_BEDTIME_DECISION_TIME: "21:45:00",
+        CONF_ARRIVAL_HOLD_MIN: 45.0,
         **extra,
     }
 
@@ -239,3 +241,23 @@ async def test_removing_an_explicit_room_does_not_switch_stored_schedules_on(has
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert env.calls == []
+
+
+# ---------------------------------------------------------------- the stay-warm time (D70)
+
+
+async def test_the_form_defaults_the_stay_warm_time_to_60(hass: HomeAssistant, env) -> None:
+    entry = make_entry()
+    await setup_room(hass, entry)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    key = next(k for k in result["data_schema"].schema if str(k) == CONF_ARRIVAL_HOLD_MIN)
+    assert key.default() == 60
+
+
+async def test_saving_without_the_stay_warm_time_keeps_the_current_one(hass: HomeAssistant, env) -> None:
+    entry = make_entry(options={CONF_ARRIVAL_HOLD_MIN: 45.0, CONF_SCHEDULE: SCHEDULE})
+    await setup_room(hass, entry)
+    await save_options(hass, entry, {CONF_WARM_BY_PRESETS: ["comfort"], CONF_BASE_TEMP: 20.5, CONF_BAND_MIN: 18.0, CONF_BAND_MAX: 22.0, CONF_AFFECTED_PRESETS: ["comfort"]})
+    assert entry.options[CONF_ARRIVAL_HOLD_MIN] == 45.0
+    fresh = make_entry(options={CONF_SCHEDULE: SCHEDULE})
+    assert fresh.options.get(CONF_ARRIVAL_HOLD_MIN) is None  # an untouched room reads the default (60) until it is saved
