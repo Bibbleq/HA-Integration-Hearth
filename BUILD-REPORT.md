@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (494 tests at 0.7.5: 254 pure-core, 240 HA-level) | green on CI |
+| pytest (700 tests at 0.8.0: 310 pure-core, 390 HA-level) | green on CI |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,7 +100,7 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
-- **Unreleased / 0.8.0** (first part of the 0.8 build: nothing here is released or version-bumped yet).
+- **0.8.0**: arrival preheat, holds, room profiles, time-to-comfort sensors and the schedule source option (D69 to D75, D78 to D80).
   - Time-to-comfort sensors (D69): `sensor.hearth_<room>_time_to_comfort` per room and `sensor.hearth_time_to_comfort_max`
     for the house. Calculation in `core.preheat.time_to_comfort`; kept up to date while the house is paused.
   - Parent context on every service call (D74): one helper, `hearth_call.async_call_service`; Hearth's own override
