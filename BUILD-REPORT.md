@@ -173,6 +173,8 @@ real Versatile Thermostat or a real weather integration:
       `none` and then `climate.set_temperature` to that target when an arrival or a hold ends (`mech_arrival._restore_driven`,
       `vtherm.set_temperature`, `room.async_set_target`); the VTherm following that write is not read as an override. A room
       found with no preset attribute is logged at debug (D71).
+    - A hold that starts during an active forecast skip ends the skip, so the room is not left on the hold's preset when the
+      hold ends and the skip's own end does not write the block's preset over an eco hold (`mech_hold._start_hold`; D79).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

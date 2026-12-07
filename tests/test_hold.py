@@ -17,7 +17,7 @@ from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 
 from .conftest import VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room
 from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same, temps  # noqa: F401  (temps is a fixture)
-from .test_forecast_skip import local
+from .test_forecast_skip import install_weather, local, refresh_forecast
 from .test_pause_and_origin import PAUSED, human, toggle
 from .test_profiles import live_room as scheduler_room
 from .test_profiles import preset_calls
@@ -491,3 +491,53 @@ async def test_a_hold_is_never_learnt_from_in_a_live_room(hass: HomeAssistant, h
     human(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
     await hass.async_block_till_done()
     assert room.standdown_active
+
+
+# ---------------------------------------------------------------- a hold and the forecast skip
+
+
+async def skipping_room(hass, hass_storage, services, freezer):
+    """A live room at 06:50 on a warm forecast day: the skip has started (eco, previous comfort)."""
+    today = dt_util.start_of_local_day()
+    freezer.move_to(local(today, 6, 50))
+    seed_store(hass_storage, t_rm=10.0, settings={**LIVE, "skip": True})
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5, outdoor=12.0)
+    set_numbers(hass)
+    install_weather(hass, high=25.0)
+    room = await setup_room(hass, make_entry(options=opts()))
+    await refresh_forecast(hass)
+    assert room.skip_active and presets(services) == ["eco"]
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0, outdoor=12.0)
+    await hass.async_block_till_done()
+    services["set_preset"].clear()
+    return today, room
+
+
+async def test_a_hold_that_ends_during_a_skip_leaves_the_room_on_the_schedule_not_on_the_hold(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """An explicit hold outranks the forecast skip, so the skip ends when the hold starts. Otherwise the schedule stands
+    aside for the skip when the hold ends and the room stays on the hold's preset until the skip's own end time."""
+    today, room = await skipping_room(hass, hass_storage, services, freezer)
+    freezer.move_to(local(today, 7, 0))
+    await hold(hass, preset="boost", minutes=60)
+    assert presets(services) == ["boost"] and not room.skip_active and room.skip["end_reason"] == "hold"
+    set_vtherm(hass, preset="boost", current=18.5, target=22.0, outdoor=12.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 8, 1))
+    assert room.hold_state is None
+    assert presets(services) == ["boost", "comfort"], "the room was left on the hold's preset"  # the 06:30 block is current until 09:00
+
+
+async def test_an_eco_hold_during_a_skip_is_not_overwritten_when_the_skip_would_have_ended(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """The skip ends on the 17:00 comfort block, and used to write that block's comfort over a hold on eco."""
+    today, room = await skipping_room(hass, hass_storage, services, freezer)
+    freezer.move_to(local(today, 7, 0))
+    await hold(hass, preset="eco", until=local(today, 18, 0))
+    assert room.hold_started and not room.skip_active
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0, outdoor=12.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 17, 1))  # the 17:00 block that would have ended the skip
+    assert presets(services) == [] and room.hold_started

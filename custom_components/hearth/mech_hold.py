@@ -142,6 +142,10 @@ class HoldMixin:
         if not await self._start_driven_preset(now, hold["preset"], "hold", restore):
             return
         self.standdown.clear()  # an explicit instruction: an earlier stand-down does not outrank it
+        if self.skip_active:
+            # An explicit instruction outranks the forecast skip. Left running, the schedule would stand aside for it when the hold
+            # ends (the room stuck on the hold's preset) and its own end would write the block's preset over an eco hold.
+            await self._end_skip(now, "hold", restore=False)
         hold.pop("carried_preset", None)
         hold.update({"started_at": now.isoformat(), "restore": restore, "suspended": False})
         self.sched["applied_key"] = f"hold:{hold['set_at']}"
