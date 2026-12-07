@@ -217,16 +217,32 @@ class ProfileMixin:
                 return float(sb["eco_base"])
         return current
 
-    async def _reconcile_night(self, now: datetime) -> None:
+    async def async_restore_night_on_leaving(self, now: datetime, why: str) -> None:
+        """The room is being disabled or removed (owner ruling 2026-12-07): put the profile's night temperature back.
+
+        Same rule as when a profile ends: only if eco still holds what Hearth wrote, and the cold-morning setback is
+        ended first. Dormancy does not matter, because there will be no later evaluation to do it. If the eco number is
+        unavailable now nothing is written (a blind write could clobber a value Hearth cannot see) and the record is kept,
+        so the room puts it back when it next loads. Not used for a reload, which keeps the profile and its record.
+        """
+        if self._profile_state().get("night") is None:
+            return
+        self.snapshot = self.vtherm.snapshot()
+        await self._reconcile_night(now, leaving=True)
+        if self._profile_state().get("night") is not None:
+            self._diagnostic("profile_night", f"Eco could not be put back as the room was {why}; the record is kept for next time")
+
+    async def _reconcile_night(self, now: datetime, *, leaving: bool = False) -> None:
         """Write the profile's night temperature to the eco preset number, and put the old value back when it ends.
 
         Nothing is written to a dormant room (it is done when the room resumes). Two dormancies still let the old value
         go back, because the profile has ended and the spec says the value goes back then: a global switch that is off
-        (that hands the room back) and a paused house (the value is Hearth's to undo, whoever is home).
+        (that hands the room back) and a paused house (the value is Hearth's to undo, whoever is home). `leaving` is a room
+        being disabled or removed: no night temperature is wanted any more and dormancy does not hold the restore back.
         """
-        if self.dormant and self.dormant_reason not in (DORMANT_DISABLED, DORMANT_PAUSED):
+        if not leaving and self.dormant and self.dormant_reason not in (DORMANT_DISABLED, DORMANT_PAUSED):
             return
-        wanted = self._night_wanted()
+        wanted = None if leaving else self._night_wanted()
         if self.dormant_reason == DORMANT_PAUSED and wanted is not None:
             return  # a profile that is still on writes nothing to a paused room
         record = self._profile_state().get("night")

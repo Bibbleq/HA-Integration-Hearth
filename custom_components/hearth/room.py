@@ -304,13 +304,16 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
     def _on_forecast_update(self) -> None:
         self.hass.async_create_task(self.async_evaluate("forecast"))
 
-    async def async_unload(self) -> None:
+    async def async_unload(self, *, restore_night: bool = False) -> None:
+        """`restore_night` is for a room that is being disabled (D78, owner ruling 2026-12-07); a reload keeps the profile."""
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         self._stop_schedule_timer()
         self._stop_driver_timer()
         self._cancel_coalesce_timer()
+        if restore_night:
+            await self.async_restore_night_on_leaving(dt_util.utcnow(), "disabled")
         await self.async_source_unload()
         self.clear_profile_issues()
         await self._store.async_save(self._data_to_save())
@@ -681,6 +684,22 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
             "profile": self.profile_diagnostics(),
             "last_reset": self.last_reset,
         }
+
+
+async def async_restore_night_on_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """A room was removed (owner ruling 2026-12-07): put its profile's night temperature back.
+
+    Home Assistant unloads the entry first, then deletes it, then calls `async_remove_entry`, so by now the room is gone
+    and only its store remains. A short-lived room is built from the store to apply the same rule a live room does.
+    """
+    if DOMAIN not in hass.data or entry.entry_id in hass.data[DOMAIN]["rooms"]:
+        return
+    room = HearthRoom(hass, entry)
+    await room._async_load()
+    if room._profile_state().get("night") is None:
+        return
+    await room.async_restore_night_on_leaving(dt_util.utcnow(), "removed")
+    await room._store.async_save(room._data_to_save())
 
 
 def _dt(value: str | None) -> datetime | None:
