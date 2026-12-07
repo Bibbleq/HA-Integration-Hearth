@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (700 tests at 0.8.0: 310 pure-core, 390 HA-level) | green on CI |
+| pytest (760 tests at 0.8.0: 328 pure-core, 432 HA-level) | green on CI |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -180,6 +180,33 @@ real Versatile Thermostat or a real weather integration:
       also run with a Scheduler source that fires its slot on hand-back, and with the VTherm not ready at the reload.
     - The profile subentry's Edit button now has a label (`config_subentries.profile.initiate_flow.reconfigure`, a key Home
       Assistant's schema supports, as core integrations such as Anthropic use it), in `strings.json` and `translations/en.json`.
+  - Owner rulings (2026-12-07), no version bump:
+    1. **Disabling or removing a room puts the profile's night temperature back** (D78, replaces "unload never restores
+       eco"). Home Assistant sets `entry.disabled_by` before it unloads a disabled entry (`config_entries.async_set_disabled_by`
+       then `async_reload`), so `__init__.async_unload_entry` passes `restore_night` to `HearthRoom.async_unload`; a removal
+       unloads exactly like a reload and only afterwards, once the entry is deleted, calls `async_remove_entry`, so
+       `room.async_restore_night_on_removal` builds a short-lived room from the saved store there. Both use
+       `mech_profile.async_restore_night_on_leaving` (the `_reconcile_night` rule, setback ended first, dormancy ignored). A
+       reload, options or subentry change and a Home Assistant stop do not restore. Eco unavailable at that moment: nothing is
+       written and the record is kept in the store, so it goes back when the room next loads.
+    2. **Hand-back hands back what the room was running** (D78). `mech_source._hand_back` uses `core.profile.handback_ids`:
+       with a profile selected, the selected profile's schedules go on (only those Hearth holds off) and the room's own stay
+       off; with Normal, unchanged. The handed-back ones are remembered (`profile.handed`) so a later take-over does not read
+       them as found on. `async_remove_source_entry` does the same for a removed room. The reload test with `FakeScheduler`
+       `fires` still ends on the profile's block (it now fires the profile's schedule).
+    3. **Arrival turning an off thermostat on is a per-room option, default off** (`arrival_turn_on`, D70, D73). Off: the
+       room is skipped and listed in the new `rooms_skipped` attribute (`core.arrival.off_thermostat_gate`,
+       `mech_arrival._evaluate_arrival`, `binary_sensor.py`). `hearth.hold` shared the code that turned the thermostat on, so it
+       follows the same option: in a paused house a hold on an off thermostat waits until somebody turns it on.
+    4. **An open window ending an arrival warm-up is a per-room option, default off** (`arrival_window_ends`, D71).
+       On: the latch ends and the room is put back as found (`reason: window`); it does not restart for the same arrival
+       (`done_for`), and `overridden` is not set. Unavailable or not-ready VTherm never ends it (`core.arrival.window_ends_warmup`).
+    5. **A person's change cancels a waiting hold** (D79, `core.hold.change_ends_hold`, `mech_arrival._on_driver_external_change`):
+       `hearth_hold_ended` reason `override`; an automation's change does not.
+    Existing tests changed: the two arrival tests and one hold test that turn an off thermostat on now set
+    `arrival_turn_on` (the default changed); the profile reload test now fires the profile's schedule, since that is what
+    the hand-back switches on; the options "preserves every existing option" test gained the two new options. New tests:
+    `tests/core` (arrival, hold, profile) and the HA-level files for arrivals, holds, profiles and the options form.
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and
