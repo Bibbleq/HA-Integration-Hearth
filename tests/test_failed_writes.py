@@ -78,8 +78,10 @@ async def test_a_preset_write_that_fails_is_not_recorded_as_applied_and_is_retri
     with caplog.at_level(logging.WARNING):
         await tick(hass, freezer, local(today, 6, 30, 3))
     assert {c.data["preset_mode"] for c in boom["calls"]} == {"comfort"}
-    first = len(boom["calls"])  # the poll tick and the block timer both ran an evaluation, so one or two attempts
-    assert first <= 2
+    # Each trigger that falls in this instant (the poll tick, the decision-time tick, the block timer) runs its own
+    # evaluation and tries once, so how many attempts there are depends on which of them line up: a few, never a spin (D83).
+    first = len(boom["calls"])
+    assert 1 <= first <= 5
     # nothing says it happened
     assert room.sched["applied_key"] == eco_key and room.sched["applied_at"] == eco_at
     assert not written(room, VTHERM, "comfort")
