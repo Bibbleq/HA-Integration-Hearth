@@ -280,9 +280,9 @@ class ProfileMixin:
             hi = max(self.band[1], value) if plan.action == "restore" else self.band[1]
             reason = "profile_night" if plan.action == "write" else "profile_night_restore"
             if not await self.async_write_preset_temp(PRESET_ECO, value, lo, hi, now, reason):
-                if plan.action == "write":
-                    self._night_refused = value  # not retried on every evaluation; a new value or a reload tries again
-                return
+                if plan.action == "write" and not self._write_failure_transient:
+                    self._night_refused = value  # refused, not retried on every evaluation; a new value or a reload tries again
+                return  # a write that failed in the call (D82) leaves the record alone and is tried again on the next evaluation
             self._night_refused = None
             self._diagnostic(
                 "profile_night",
