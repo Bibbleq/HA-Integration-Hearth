@@ -67,7 +67,9 @@ from .const import (
 )
 from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, comfort_target, seed_running_mean
 from .core.override import WriteLog
+from .mech_arrival import ArrivalMixin
 from .mech_learning import LearningMixin
+from .mech_profile import ProfileMixin
 from .mech_schedule import ScheduleMixin
 from .mech_setback import SetbackMixin
 from .mech_skip import SkipMixin
@@ -97,7 +99,7 @@ def parse_hhmm(value: str, fallback: str) -> time:
     return time(0, 0)
 
 
-class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMixin, SkipMixin, SetbackMixin):
+class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin):
     """Controller for one VTherm.
 
     Mixin order matters: a later phase's mixin overrides the hooks of an earlier one.
@@ -137,9 +139,11 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         self.new_room = False
         self._resume_pending = False  # the pause just ended: re-apply the current schedule block once the room is in scope
         self._init_schedule()
+        self._init_profile()
         self._init_source()
         self._init_learning()
         self._init_transfer()
+        self._init_arrival()
 
     # ------------------------------------------------------------- config access
 
@@ -300,13 +304,18 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
     def _on_forecast_update(self) -> None:
         self.hass.async_create_task(self.async_evaluate("forecast"))
 
-    async def async_unload(self) -> None:
+    async def async_unload(self, *, restore_night: bool = False) -> None:
+        """`restore_night` is for a room that is being disabled (D78, owner ruling 2026-12-07); a reload keeps the profile."""
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         self._stop_schedule_timer()
+        self._stop_driver_timer()
         self._cancel_coalesce_timer()
+        if restore_night:
+            await self.async_restore_night_on_leaving(dt_util.utcnow(), "disabled")
         await self.async_source_unload()
+        self.clear_profile_issues()
         await self._store.async_save(self._data_to_save())
 
     # ------------------------------------------------------------- persistence
@@ -334,13 +343,17 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
 
     def _load_mechanisms(self) -> None:
         self._load_schedule_state()
+        self._load_profile_state()
         self._load_source_state()
         self._load_learning_state()
+        self._load_arrival_state()
 
     def _dump_mechanisms(self) -> dict:
         self._dump_schedule_state()
+        self._dump_profile_state()
         self._dump_source_state()
         self._dump_learning_state()
+        self._dump_arrival_state()
         return dict(self.mechanisms)
 
     def _data_to_save(self) -> dict:
@@ -475,6 +488,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         self._update_dormant()
         self._handle_resume()
         await self._reconcile_source(now)
+        await self._reconcile_profile(now)
         await self._evaluate_adaptive(now, force_write)
         await self._evaluate_mechanisms(now, reason)
         self.last_evaluated = now
@@ -482,6 +496,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         async_dispatcher_send(self.hass, SIGNAL_ROOM_UPDATE, self.entry_id)
 
     async def _evaluate_mechanisms(self, now: datetime, reason: str) -> None:
+        await self._evaluate_drivers(now)  # D70, D79: whatever an arrival or a hold has started, the others stand aside for
         await self._evaluate_skip(now)
         await self._evaluate_setback(now)
         await self._evaluate_schedule(now)
@@ -531,6 +546,11 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         if self.standdown_active:
             self.standdown.clear()
         self.sched.pop("applied_key", None)
+        if self.driving:
+            # D71 (amends D46): an arrival preheat or a hold carries on through the pause ending; the schedule takes
+            # over when its latch lets go or the hold ends
+            self._diagnostic("resumed", "Pause ended: keeping the arrival preheat or hold until it ends")
+            return
         self._diagnostic("resumed", "Pause ended: applying the current schedule block")
 
     @property
@@ -552,8 +572,8 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
             hold=hold,
             extra_offset=self.learned_target_offset(),
         )
-        if not self.enabled(SWITCH_ADAPTIVE) or self.dormant or self.standdown_active:
-            return
+        if not self.enabled(SWITCH_ADAPTIVE) or (self.dormant and not self.paused_driving) or (self.standdown_active and not self.paused_driving):
+            return  # a paused room being warmed for an arrival or a hold still gets its preset temperature kept up to date (D70)
         for preset in self.affected_presets:
             base = float(self.option(CONF_BASE_TEMP)) if preset == PRESET_COMFORT else float(self.option(CONF_BOOST_BASE_TEMP))
             result = (
@@ -620,6 +640,18 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         _LOGGER.info("%s: switched preset to %s (%s)", self.room_name, preset, reason)
         return True
 
+    async def async_set_target(self, target: float, now: datetime, reason: str) -> bool:
+        """Put a manual setpoint back (the room was found on preset none). Records the write before making it."""
+        self.write_log.record(self.vtherm.entity_id, target, now, reason)
+        try:
+            await self.vtherm.set_temperature(target)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("%s: setting the target %s failed: %s", self.room_name, target, err)
+            return False
+        self.last_write = {"preset": None, "value": target, "at": now.isoformat(), "reason": reason}
+        _LOGGER.info("%s: set the target to %s (%s)", self.room_name, target, reason)
+        return True
+
     # ------------------------------------------------------------- services
 
     # ------------------------------------------------------------- diagnostics
@@ -649,8 +681,25 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
             "standdown": self.standdown.to_dict(),
             "ledger": self.ledger.to_dict(),
             "scheduler_source": self.source_diagnostics(),
+            "profile": self.profile_diagnostics(),
             "last_reset": self.last_reset,
         }
+
+
+async def async_restore_night_on_removal(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """A room was removed (owner ruling 2026-12-07): put its profile's night temperature back.
+
+    Home Assistant unloads the entry first, then deletes it, then calls `async_remove_entry`, so by now the room is gone
+    and only its store remains. A short-lived room is built from the store to apply the same rule a live room does.
+    """
+    if DOMAIN not in hass.data or entry.entry_id in hass.data[DOMAIN]["rooms"]:
+        return
+    room = HearthRoom(hass, entry)
+    await room._async_load()
+    if room._profile_state().get("night") is None:
+        return
+    await room.async_restore_night_on_leaving(dt_util.utcnow(), "removed")
+    await room._store.async_save(room._data_to_save())
 
 
 def _dt(value: str | None) -> datetime | None:

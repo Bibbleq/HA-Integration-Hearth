@@ -28,6 +28,7 @@
           "skip_end_time": "Skip end time",
           "bedtime_decision_time": "Bedtime decision time",
           "workday_entity_id": "Workday sensor",
+          "schedule_source": "Schedule source",
           "scheduler_entity_ids": "Scheduler schedules (schedule source)",
           "warm_by_presets": "Presets that count as warm-by",
           "skippable_first_morning": "First morning block is skippable"
@@ -45,6 +46,7 @@
           "skip_end_time": "When an active skip ends and the schedule preset is restored.",
           "bedtime_decision_time": "When the cold-morning setback decision is taken.",
           "workday_entity_id": "Optional. A Workday integration sensor. On a Monday to Friday that is not a workday (bank holiday), the schedule uses its non_workday blocks, or Saturday's if it has none.",
+          "schedule_source": "Where this room's weekly schedule comes from. Scheduler: the Scheduler schedules picked below (if none are picked, the schedule set with hearth.set_schedule, as before). Explicit: the schedule set with hearth.set_schedule; any Scheduler schedules picked below are ignored and handed back.",
           "scheduler_entity_ids": "Optional. Scheduler component schedules (switch.schedule_*) that define this room's weekly schedule. When set, Hearth derives the schedule from them and hearth.set_schedule is refused for this room. When the room's schedule switch is on, Hearth switches these schedules off itself and switches them back on when it stops driving the room.",
           "warm_by_presets": "Slots that set one of these presets become warm-by blocks (with preheat); the rest switch at their start time.",
           "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip."
@@ -58,6 +60,63 @@
     },
     "abort": {
       "already_configured": "This VTherm already has a Hearth room."
+    }
+  },
+  "config_subentries": {
+    "profile": {
+      "entry_type": "Profile",
+      "initiate_flow": {
+        "reconfigure": "Edit profile",
+        "user": "Add profile"
+      },
+      "step": {
+        "user": {
+          "title": "Add a room profile",
+          "description": "A profile is a named, temporary way of using this room, such as Guests. Hearth only follows it while the room's profile select is set to it; an automation decides when.",
+          "data": {
+            "name": "Name",
+            "schedules": "Schedules",
+            "night_temperature": "Night temperature",
+            "learn_from_manual_changes": "Learn from manual changes",
+            "forecast_skip": "Forecast skip"
+          },
+          "data_description": {
+            "name": "Shown in the room's profile select. Normal is taken.",
+            "schedules": "The Scheduler schedules (switch.schedule_*) the room follows while this profile is on, instead of its normal ones. Hearth keeps them switched off and runs them itself.",
+            "night_temperature": "Optional. The eco temperature while the profile is on. Left empty, the room's normal eco is used. Hearth puts the old value back when the profile ends, if nobody has changed it since.",
+            "learn_from_manual_changes": "Off by default: a guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down either way.",
+            "forecast_skip": "Off by default: the profile's schedule is followed as written, with no forecast skip of the first morning block."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit the room profile",
+          "description": "A profile is a named, temporary way of using this room, such as Guests. Hearth only follows it while the room's profile select is set to it; an automation decides when.",
+          "data": {
+            "name": "Name",
+            "schedules": "Schedules",
+            "night_temperature": "Night temperature",
+            "learn_from_manual_changes": "Learn from manual changes",
+            "forecast_skip": "Forecast skip"
+          },
+          "data_description": {
+            "name": "Shown in the room's profile select. Normal is taken.",
+            "schedules": "The Scheduler schedules (switch.schedule_*) the room follows while this profile is on, instead of its normal ones. Hearth keeps them switched off and runs them itself.",
+            "night_temperature": "Optional. The eco temperature while the profile is on. Left empty, the room's normal eco is used. Hearth puts the old value back when the profile ends, if nobody has changed it since.",
+            "learn_from_manual_changes": "Off by default: a guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down either way.",
+            "forecast_skip": "Off by default: the profile's schedule is followed as written, with no forecast skip of the first morning block."
+          }
+        }
+      },
+      "error": {
+        "name_required": "Give the profile a name.",
+        "name_reserved": "Normal is the select's own option for no profile. Pick another name.",
+        "name_duplicate": "This room already has a profile with that name.",
+        "no_schedules": "Pick at least one Scheduler schedule.",
+        "night_above_band": "The night temperature must not exceed the room's comfort band maximum."
+      },
+      "abort": {
+        "reconfigure_successful": "The profile has been updated."
+      }
     }
   },
   "options": {
@@ -77,9 +136,13 @@
           "skip_end_time": "Skip end time",
           "bedtime_decision_time": "Bedtime decision time",
           "workday_entity_id": "Workday sensor",
+          "schedule_source": "Schedule source",
           "scheduler_entity_ids": "Scheduler schedules (schedule source)",
           "warm_by_presets": "Presets that count as warm-by",
-          "skippable_first_morning": "First morning block is skippable"
+          "skippable_first_morning": "First morning block is skippable",
+          "arrival_hold_min": "Stay-warm time after an expected arrival (minutes)",
+          "arrival_turn_on": "Arrival turns the thermostat on if it is off",
+          "arrival_window_ends": "An open window ends an arrival warm-up"
         },
         "data_description": {
           "weather_entity_id": "Optional. Leave empty to share another room's weather entity or the first one in Home Assistant.",
@@ -94,9 +157,13 @@
           "skip_end_time": "When an active skip ends and the schedule preset is restored.",
           "bedtime_decision_time": "When the cold-morning setback decision is taken.",
           "workday_entity_id": "Optional. A Workday integration sensor. On a Monday to Friday that is not a workday (bank holiday), the schedule uses its non_workday blocks, or Saturday's if it has none.",
+          "schedule_source": "Where this room's weekly schedule comes from. Scheduler: the Scheduler schedules picked below (if none are picked, the schedule set with hearth.set_schedule, as before). Explicit: the schedule set with hearth.set_schedule; any Scheduler schedules picked below are ignored and handed back.",
           "scheduler_entity_ids": "Optional. Scheduler component schedules (switch.schedule_*) that define this room's weekly schedule. When set, Hearth derives the schedule from them and hearth.set_schedule is refused for this room. When the room's schedule switch is on, Hearth switches these schedules off itself and switches them back on when it stops driving the room.",
           "warm_by_presets": "Slots that set one of these presets become warm-by blocks (with preheat); the rest switch at their start time.",
-          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip."
+          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip.",
+          "arrival_hold_min": "When hearth.expect_arrival was called and nobody comes, a room Hearth has warmed stays warm this long past the latest ETA, then goes back to what it was doing. 60 by default. A bedroom can let go sooner than the living room.",
+          "arrival_turn_on": "Off by default: an expected arrival leaves a room whose thermostat is off alone (it is listed under rooms_skipped on binary_sensor.hearth_arrival_expected, and plans normally if somebody turns the thermostat on while the arrival is live). On: Hearth turns the thermostat on to warm the room, and turns it off again if nobody arrives. A hearth.hold in a paused house follows the same setting.",
+          "arrival_window_ends": "Off by default: an open window does not stop an arrival warm-up, which carries on when the window closes. On: a window opening ends this room's warm-up and puts the room back as Hearth found it. It does not start again for the same arrival; a new hearth.expect_arrival call plans it afresh. A thermostat that is unavailable or still starting never ends a warm-up."
         }
       }
     },
@@ -107,6 +174,12 @@
     }
   },
   "selector": {
+    "schedule_source": {
+      "options": {
+        "scheduler": "Scheduler schedules",
+        "explicit": "Explicit (hearth.set_schedule)"
+      }
+    },
     "affected_presets": {
       "options": {
         "comfort": "Comfort",
@@ -123,6 +196,11 @@
     }
   },
   "entity": {
+    "select": {
+      "profile": {
+        "name": "Profile"
+      }
+    },
     "switch": {
       "active": {
         "name": "Active"
@@ -199,6 +277,12 @@
       "warming_rate": {
         "name": "Warming rate"
       },
+      "time_to_comfort": {
+        "name": "Time to comfort"
+      },
+      "time_to_comfort_max": {
+        "name": "Time to comfort max"
+      },
       "next_block": {
         "name": "Next block"
       },
@@ -231,6 +315,9 @@
     "binary_sensor": {
       "dormant": {
         "name": "Dormant"
+      },
+      "arrival_expected": {
+        "name": "Arrival expected"
       }
     }
   },
@@ -313,7 +400,7 @@
     },
     "set_schedule": {
       "name": "Set schedule",
-      "description": "Replace a room's warm-by schedule. Refused for a room that takes its schedule from Scheduler entities.",
+      "description": "Replace a room's warm-by schedule. Refused for a room whose schedule source is Scheduler schedules.",
       "fields": {
         "entry_id": {
           "name": "Room",
@@ -400,6 +487,77 @@
           "description": "Alternatively, the VTherm climate entity the room drives."
         }
       }
+    },
+    "expect_arrival": {
+      "name": "Expect arrival",
+      "description": "Tell Hearth somebody is on the way. Rooms that are paused with the house plan as if the pause ended at the ETA and start warming in time. A second call replaces the first.",
+      "fields": {
+        "eta_minutes": {
+          "name": "ETA (minutes)",
+          "description": "Minutes from now until somebody is expected. Give this or Arrive at."
+        },
+        "arrive_at": {
+          "name": "Arrive at",
+          "description": "The time somebody is expected: a date and time, or a time of day (the next time the clock reads it). Give this or ETA (minutes)."
+        },
+        "rooms": {
+          "name": "Rooms",
+          "description": "Limit to these rooms, by climate entity (also accepts a room name or config entry id). Default: every room whose schedule switch is on."
+        },
+        "source": {
+          "name": "Source",
+          "description": "Free text for the diagnostics (eta, calendar, notification)."
+        },
+        "hold_minutes": {
+          "name": "Stay-warm time (minutes)",
+          "description": "How long to keep started rooms warm past the ETA when nobody arrives. Default: each room's own stay-warm option."
+        }
+      }
+    },
+    "cancel_arrival": {
+      "name": "Cancel arrival",
+      "description": "Nobody is coming after all. Rooms Hearth started go back to what they were doing and Hearth fires hearth_arrival_expired for each.",
+      "fields": {}
+    },
+    "hold": {
+      "name": "Hold",
+      "description": "Keep rooms on a preset until a set time, optionally warm by a set time. Hearth follows it and forgets it: nothing during a hold is learnt from, and it works while the house is paused.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms, by climate entity (also accepts a room name or config entry id)."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "The preset to hold. Default comfort."
+        },
+        "until": {
+          "name": "Until",
+          "description": "When the hold ends: a date and time, or a time of day. Give this or Minutes."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "How long the hold lasts, counted from the warm-by time when there is one, otherwise from now. Give this or Until."
+        },
+        "warm_by": {
+          "name": "Warm by",
+          "description": "When the room should be at temperature. Hearth starts it at this time less the room's own lead. Leave empty to start now."
+        },
+        "reason": {
+          "name": "Reason",
+          "description": "Free text shown on the room's next-block sensor."
+        }
+      }
+    },
+    "clear_hold": {
+      "name": "Clear hold",
+      "description": "End holds early. A room still paused with the house goes back to what the hold found.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms, by climate entity (also accepts a room name or config entry id)."
+        }
+      }
     }
   },
   "issues": {
@@ -418,6 +576,18 @@
     "scheduler_unsupported_action": {
       "title": "A Scheduler slot is not a preset change",
       "description": "Hearth room {room} cannot follow {entities}: {detail}. Hearth only follows slots that use the climate.set_preset_mode action with frost, eco, comfort or boost. Hearth is not applying the change."
+    },
+    "profile_day_conflict": {
+      "title": "Two schedules in a room profile claim the same day",
+      "description": "Profile {profile} of Hearth room {room} lists schedules that cover the same day ({detail}): {entities}. Hearth cannot follow it while it is on. Make each weekday belong to exactly one of the profile's schedules, or remove one from the profile."
+    },
+    "profile_shared_source": {
+      "title": "A schedule in a room profile also drives rooms not on Hearth",
+      "description": "Profile {profile} of Hearth room {room} lists {entities}, which also controls other climate entities that are not Hearth rooms with their schedule switch on ({detail}). Hearth does not switch it off while the profile is not in use and will not follow it. Split the schedule in the Scheduler card so each schedule only targets Hearth rooms, or turn on the schedule switch for those rooms."
+    },
+    "profile_unsupported_action": {
+      "title": "A slot in a room profile's schedule is not a preset change",
+      "description": "Profile {profile} of Hearth room {room} cannot follow {entities}: {detail}. Hearth only follows slots that use the climate.set_preset_mode action with frost, eco, comfort or boost."
     },
     "scheduler_source_enabled": {
       "title": "A Scheduler schedule is still on",
