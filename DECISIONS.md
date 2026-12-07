@@ -964,6 +964,8 @@ preheat would use for that preset); without it, at once. `hearth.clear_hold` end
 
 - Blocks that would start inside the hold are skipped, and preheat, skip and setback do not drive the room. At the end the
   room applies whatever block is current then.
+- A hold that starts while a forecast skip is active ends the skip (`end_reason: hold`, nothing written for it): an explicit
+  instruction outranks the skip, and the room goes back to the schedule's current block when the hold ends (D25).
 - It is never learnt from: no ledger entry, no boost event, no stand-down. Heating runs inside it still feed the
   warming rate. A boost stays a signal Hearth learns from (D60 unchanged).
 - It acts in a paused house (preset and adaptive writes only) and survives the pause ending (D46 amended by D71). A hold
