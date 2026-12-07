@@ -36,6 +36,7 @@ from .const import (
     ISSUE_UNSUPPORTED_ACTION,
     SWITCH_SCHEDULE,
 )
+from .core.profile import profile_only_ids
 from .core.schedule import Schedule, ScheduleError, parse_time
 from .core.schedule_source import SOURCE_SCHEDULER, effective_schedule_source, normalise_schedule_source
 from .core.scheduler_source import Issue, SourceInput, derive_schedule
@@ -78,6 +79,7 @@ class SchedulerSourceMixin:
     _src_applied: dict | None
     _took_over: bool
     _taken_ids: list[str]
+    _managed_ids: set[str]
     _took_over_at: datetime | None
     _enabled_timer: CALLBACK_TYPE | None
     _source_reenabled_at: datetime | None
@@ -98,6 +100,7 @@ class SchedulerSourceMixin:
         self._src_applied = None
         self._took_over = False
         self._taken_ids = []
+        self._managed_ids = set()
         self._took_over_at = None
         self._enabled_timer = None
         self._source_reenabled_at = None
@@ -126,16 +129,25 @@ class SchedulerSourceMixin:
 
     @property
     def source_ids(self) -> list[str]:
-        """The Scheduler entities this room follows, de-duplicated, in order. Empty unless the source is `scheduler`:
-        entities still stored under `explicit` are ignored (and never switched)."""
+        """The Scheduler entities this room follows now, de-duplicated, in order: the selected profile's schedules (D78)
+        or else the room's own. Empty unless the source is `scheduler`: entities still stored under `explicit` are
+        ignored (and never switched)."""
         if self.configured_schedule_source != SOURCE_SCHEDULER:
             return []
-        return self._stored_scheduler_ids
+        return self.profile_schedule_ids(self._stored_scheduler_ids)
+
+    @property
+    def known_source_ids(self) -> list[str]:
+        """Every Scheduler entity Hearth knows for this room, the room's own and every profile's. Hearth keeps all of
+        them off while it drives the room, whichever profile is on; `source_ids` is only the ones it follows."""
+        if self.configured_schedule_source != SOURCE_SCHEDULER:
+            return []
+        return self.profile_known_ids(self._stored_scheduler_ids)
 
     @property
     def schedule_source(self) -> str:
         """The single answer to "what is my schedule": scheduler, explicit or none (D75). A new source is added here."""
-        return effective_schedule_source(self.configured_schedule_source, self._stored_scheduler_ids, bool(self.option("schedule")))
+        return effective_schedule_source(self.configured_schedule_source, self.source_ids, bool(self.option("schedule")))
 
     @property
     def source_blocked_reason(self) -> str | None:
@@ -183,10 +195,10 @@ class SchedulerSourceMixin:
     # ------------------------------------------------------------- lifecycle
 
     def _subscribe_sources(self) -> None:
-        ids = self.source_ids
-        if not ids:
+        known = self.known_source_ids
+        if not known:
             return
-        self._src_unsub = async_track_state_change_event(self.hass, ids, self._on_source_event)
+        self._src_unsub = async_track_state_change_event(self.hass, known, self._on_source_event)
         self._refresh_source("setup")
 
     async def async_source_unload(self) -> None:
@@ -206,7 +218,14 @@ class SchedulerSourceMixin:
         self._refresh_source("source_event")
         new = event.data.get("new_state")
         old = event.data.get("old_state")
-        if self._took_over and self.global_active and new is not None and new.state == STATE_ON and (old is None or old.state != STATE_ON):
+        if (
+            self._took_over
+            and self.global_active
+            and new is not None
+            and new.entity_id in self._managed_ids
+            and new.state == STATE_ON
+            and (old is None or old.state != STATE_ON)
+        ):
             self._on_source_reenabled(dt_util.utcnow(), new.entity_id)
         self.hass.async_create_task(self.async_evaluate("scheduler_source"))
 
@@ -240,7 +259,7 @@ class SchedulerSourceMixin:
         grace = timedelta(seconds=float(self.const("source_reenable_grace_s")))
         if self._source_reenabled_at is not None and now - self._source_reenabled_at <= grace:
             return True
-        for entity_id in self.source_ids:  # the write can beat our own handling of the switch event
+        for entity_id in self._managed_in_order():  # the write can beat our own handling of the switch event
             state = self.hass.states.get(entity_id)
             if state is not None and state.state == STATE_ON and now - state.last_changed <= grace:
                 return True
@@ -262,9 +281,9 @@ class SchedulerSourceMixin:
         await self._async_reapply_own_block()
 
     async def _turn_off_enabled_sources(self) -> bool:
-        """switch.turn_off on every source that is currently on. False if a call failed."""
+        """switch.turn_off on every schedule Hearth keeps off that is currently on. False if a call failed."""
         ok = True
-        for entity_id in self.source_ids:
+        for entity_id in self._managed_in_order():
             state = self.hass.states.get(entity_id)
             if state is None or state.state != STATE_ON:
                 continue
@@ -275,10 +294,14 @@ class SchedulerSourceMixin:
                 _LOGGER.warning("%s: switch.turn_off on %s failed: %s", self.room_name, entity_id, err)
         return ok
 
+    def _managed_in_order(self) -> list[str]:
+        """The schedules Hearth is keeping off, in the order it knows them."""
+        return [e for e in self.known_source_ids if e in self._managed_ids]
+
     async def _reconcile_peers(self) -> None:
         """Other rooms sharing a source depend on this room's schedule switch and load state."""
         for other in list(self.hass.data[DOMAIN]["rooms"].values()):
-            if other is not self and other.ready and other.source_ids:
+            if other is not self and other.ready and other.known_source_ids:
                 await other.async_evaluate("peer_room")
 
     # ------------------------------------------------------------- derivation
@@ -288,6 +311,12 @@ class SchedulerSourceMixin:
         ids = self.source_ids
         if not ids:
             return
+        if self._src_good is not None and self._src_good["sources"] != ids:
+            # D78: the room now follows other schedules (a profile came on or went off). What was derived from the
+            # old ones is not a fallback for these.
+            self._src_good = None
+            self._src_issues = []
+            self._src_missing = ()
         inputs: list[SourceInput] = []
         missing: list[str] = []
         for entity_id in ids:
@@ -311,7 +340,7 @@ class SchedulerSourceMixin:
         derivation = derive_schedule(
             inputs,
             warm_by_presets=self.option(CONF_WARM_BY_PRESETS) or [],
-            skippable_first_morning=bool(self.option(CONF_SKIPPABLE_FIRST_MORNING)),
+            skippable_first_morning=bool(self.option(CONF_SKIPPABLE_FIRST_MORNING)) and self.profile_skips,  # D78: a profile skips only if it says so
             morning_cutoff=self._morning_cutoff(),
         )
         self._src_issues = list(derivation.issues)
@@ -363,31 +392,61 @@ class SchedulerSourceMixin:
         self._src_applied = dict(blob)
         self.preheat_plan = None
 
+    def _restore_explicit_schedule(self) -> None:
+        """D78: the room went back to Normal and has no Scheduler schedules of its own: it follows its stored schedule again."""
+        self._src_good = None
+        self._src_applied = None
+        self._src_issues = []
+        self._src_missing = ()
+        try:
+            model = Schedule.parse(self.option("schedule"))
+        except ScheduleError as err:
+            _LOGGER.error("%s: invalid schedule in options ignored: %s", self.room_name, err)
+            model = Schedule({})
+        model.non_workdays = set(self.schedule_model.non_workdays)
+        self.schedule_model = model
+        self.preheat_plan = None
+
     # ------------------------------------------------------------- take-over and fallback
+
+    def _keep_off_ids(self) -> list[str]:
+        """The schedules Hearth switches off while it drives the room: the ones it follows, and every other one it knows
+        unless that one also drives a climate entity that is not a Hearth room with its schedule on (switching it off
+        would stop that room; D78 keeps the repair, not the switch-off)."""
+        active = set(self.source_ids)
+        return [e for e in self.known_source_ids if e in active or self._shared_check([e])[0] == SHARED_OK]
 
     async def _reconcile_source(self, now: datetime) -> None:
         """Called on every evaluation: apply the derived schedule, take over or hand back, sync repairs."""
-        ids = self.source_ids
-        if not ids:
+        if not self.known_source_ids:
             return
         wanted = self.enabled(SWITCH_SCHEDULE)
         self._shared_state, self._shared_offenders = self._shared_check() if wanted else (SHARED_OK, [])
-        self._apply_source_schedule()
-        can_take_over = wanted and self._shared_state == SHARED_OK and self._src_good is not None
+        if self.source_ids:
+            self._apply_source_schedule()
+        elif self._src_applied is not None:
+            self._restore_explicit_schedule()
+        can_take_over = (
+            wanted
+            and self._shared_state == SHARED_OK
+            and (self._src_good is not None or self.active_profile is not None or not self.source_ids)
+        )
         if can_take_over and not self._took_over:
             await self._take_over(now)
         elif not can_take_over and self._took_over:
             await self._hand_back("shared_source" if wanted else "schedule switch off, observe only or global switch off")
-        elif can_take_over and self._took_over and self._retry_reassert_due(now):
-            await self._turn_off_enabled_sources()  # a re-assert that failed is retried here
+        elif can_take_over and self._took_over:
+            await self._take_over_new_ids(now)
+            if self._retry_reassert_due(now):
+                await self._turn_off_enabled_sources()  # a re-assert that failed is retried here
         self._sync_issues(now)
 
-    def _shared_check(self) -> tuple[str, list[str]]:
+    def _shared_check(self, ids: list[str] | None = None) -> tuple[str, list[str]]:
         """Every climate entity a source drives must be a Hearth room with its schedule switch on."""
         rooms = self.hass.data[DOMAIN]["rooms"]
         pending = False
         offenders: list[str] = []
-        for entity_id in self.source_ids:
+        for entity_id in self.source_ids if ids is None else ids:
             state = self.hass.states.get(entity_id)
             targets = state.attributes.get("entities") if state is not None else None
             if not isinstance(targets, list):
@@ -420,7 +479,7 @@ class SchedulerSourceMixin:
         ok = True
         if not self.hass.services.has_service("switch", service):
             await async_setup_component(self.hass, "switch", {})
-        for entity_id in self.source_ids if ids is None else ids:
+        for entity_id in self.known_source_ids if ids is None else ids:
             if self.hass.states.get(entity_id) is None:
                 continue
             try:
@@ -430,14 +489,51 @@ class SchedulerSourceMixin:
                 _LOGGER.warning("%s: switch.%s on %s failed: %s", self.room_name, service, entity_id, err)
         return ok
 
+    def _found_on(self, ids: list[str]) -> list[str]:
+        """Which of the profile-only schedules Hearth found on (or found on before a restart and has not given back).
+
+        A schedule that belongs to a profile is handed back to on only if it was on when Hearth took it over: a profile's
+        schedule is normally off, and handing it back on would start it beside the room's own (D78). The room's own
+        schedules are handed back on as they always were.
+        """
+        only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
+        remembered = set(self.profile_found_on())
+        found = []
+        for entity_id in ids:
+            if entity_id not in only:
+                continue
+            state = self.hass.states.get(entity_id)
+            if entity_id in remembered or (state is not None and state.state == STATE_ON):
+                found.append(entity_id)
+        return found
+
     async def _take_over(self, now: datetime) -> None:
-        if not await self._call_sources("turn_off"):
+        ids = self._keep_off_ids()
+        found_on = self._found_on(ids)  # before the switch-off changes what is on
+        if not await self._call_sources("turn_off", ids):
             return  # retried on the next evaluation
+        only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
         self._took_over = True
-        self._taken_ids = list(self.source_ids)
+        self._managed_ids = set(ids)
+        self._taken_ids = [e for e in ids if e not in only] + found_on
+        self.profile_remember_found_on(found_on)
         self._took_over_at = now
-        self._diagnostic("scheduler_takeover", f"Hearth owns this room's schedule; switched off {', '.join(self.source_ids)}")
+        self._diagnostic("scheduler_takeover", f"Hearth owns this room's schedule; switched off {', '.join(ids)}")
         self._arm_enabled_timer(now)
+
+    async def _take_over_new_ids(self, now: datetime) -> None:
+        """A schedule that became safe to switch off since the take-over (a peer room came up) is switched off too."""
+        new = [e for e in self._keep_off_ids() if e not in self._managed_ids]
+        if not new:
+            return
+        found_on = self._found_on(new)
+        if not await self._call_sources("turn_off", new):
+            return
+        only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
+        self._managed_ids.update(new)
+        self._taken_ids = list(dict.fromkeys([*self._taken_ids, *(e for e in new if e not in only), *found_on]))
+        self.profile_remember_found_on([*self.profile_found_on(), *found_on])
+        self._diagnostic("scheduler_takeover", f"Switched off {', '.join(new)} as well")
 
     async def _hand_back(self, reason: str) -> None:
         self._cancel_enabled_timer()
@@ -445,9 +541,11 @@ class SchedulerSourceMixin:
         self._took_over_at = None
         # What Hearth switched off, not what the options say now: a room moved to `explicit`, or one whose Scheduler
         # entities were changed, is reloaded with the new options already saved when it hands back.
-        taken = self._taken_ids or self.source_ids
+        taken = list(self._taken_ids)
         self._taken_ids = []
+        self._managed_ids = set()
         await self._call_sources("turn_on", taken)
+        self.profile_remember_found_on([])
         self._set_issue(ISSUE_SOURCE_ENABLED, None)
         self._diagnostic("scheduler_handback", f"Handed the room back to {', '.join(taken)} ({reason})")
 
@@ -476,7 +574,7 @@ class SchedulerSourceMixin:
         if now - since < timedelta(seconds=float(self.const("scheduler_enabled_check_s"))):
             return []
         out = []
-        for entity_id in self.source_ids:
+        for entity_id in self._managed_in_order():
             state = self.hass.states.get(entity_id)
             if state is not None and state.state not in (STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN):
                 out.append(entity_id)
@@ -488,7 +586,7 @@ class SchedulerSourceMixin:
         return {"room": self.room_name, "entities": ", ".join(entities), "detail": detail}
 
     def _sync_issues(self, now: datetime) -> None:
-        if not self.source_ids:
+        if not self.known_source_ids:
             return
         by_key = {i.key: i for i in self._src_issues}
         for key in (ISSUE_DAY_CONFLICT, ISSUE_UNSUPPORTED_ACTION):
@@ -528,6 +626,8 @@ class SchedulerSourceMixin:
             "source": self.schedule_source,
             "configured_source": self.configured_schedule_source,
             "entities": self.source_ids,
+            "known_entities": self.known_source_ids,
+            "managed_entities": self._managed_in_order(),
             "blocked_reason": self.source_blocked_reason,
             "took_over": self._took_over,
             "derived_at": self.derived_at.isoformat() if self.derived_at else None,

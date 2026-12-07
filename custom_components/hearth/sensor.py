@@ -257,6 +257,8 @@ def _next_block_attrs(room: HearthRoom) -> dict[str, Any]:
         "schedule": room.schedule_model.to_dict(),
         "schedule_source": room.schedule_source,
         "source_entities": room.source_ids,
+        "profile": room.profile_option,
+        "profile_in_force": room.active_profile is not None,
         "source_blocked_reason": room.source_blocked_reason,
         "derived_at": room.derived_at.isoformat() if room.derived_at else None,
     }
