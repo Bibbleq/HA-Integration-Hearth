@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import STORAGE_KEY_FORECAST, STORAGE_VERSION
 from .core.forecast import DailyPoint, ForecastCache, HourlyPoint
+from .hearth_call import async_call_service
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -149,7 +150,8 @@ class ForecastManager:
         return True
 
     async def _call(self, weather_entity_id: str, forecast_type: str) -> list[dict]:
-        response = await self.hass.services.async_call(
+        response = await async_call_service(
+            self.hass,
             WEATHER_DOMAIN,
             SERVICE_GET_FORECASTS,
             {ATTR_ENTITY_ID: weather_entity_id, "type": forecast_type},

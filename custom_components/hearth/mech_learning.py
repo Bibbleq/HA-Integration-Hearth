@@ -34,6 +34,7 @@ from .core.override import (
     qualifies,
     standdown_until,
 )
+from .hearth_call import async_call_service
 from .vtherm import snapshot_from_state
 
 _LOGGER = logging.getLogger(__name__)
@@ -659,7 +660,8 @@ class LearningMixin:
                 temperature = None
         self._pending_boost = {"at": now, "source": source, "temperature": temperature, "restore": restore}
         try:
-            await self.hass.services.async_call(
+            await async_call_service(
+                self.hass,
                 "versatile_thermostat",
                 "set_timed_preset",
                 {"entity_id": self.vtherm.entity_id, "preset": PRESET_BOOST, "duration_minutes": max(1, round(minutes))},

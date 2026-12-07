@@ -59,6 +59,7 @@ from .const import (
     VT_SPECIFIC_STATES,
     VT_WINDOW_MANAGER,
 )
+from .hearth_call import async_call_service
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -228,18 +229,18 @@ class VThermAdapter:
         entity_id = self.preset_number_entity(preset)
         if entity_id is None:
             raise ClampViolation(f"{self.entity_id}: no preset number entity for {preset}")
-        await self.hass.services.async_call(
+        await async_call_service(
+            self.hass,
             NUMBER_DOMAIN,
             SERVICE_SET_VALUE,
             {ATTR_ENTITY_ID: entity_id, ATTR_VALUE: value},
-            blocking=True,
         )
         return entity_id
 
     async def set_preset(self, preset: str) -> None:
-        await self.hass.services.async_call(
+        await async_call_service(
+            self.hass,
             CLIMATE_DOMAIN,
             SERVICE_SET_PRESET_MODE,
             {ATTR_ENTITY_ID: self.entity_id, ATTR_PRESET_MODE: preset},
-            blocking=True,
         )
