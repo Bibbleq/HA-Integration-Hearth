@@ -26,6 +26,7 @@ from .const import (
     CONF_WARM_BY_PRESETS,
     DOMAIN,
     DORMANT_DISABLED,
+    DORMANT_PAUSED,
     PRESET_ECO,
     SUBENTRY_PROFILE,
     SWITCH_SCHEDULE,
@@ -204,30 +205,50 @@ class ProfileMixin:
             return None
         return profile.night_temp
 
+    def _eco_without_setback(self, current: float | None) -> float | None:
+        """The eco number as it would be without the cold-morning setback: the value the setback raised it from.
+
+        The night temperature is judged on this, not on the raised value: a setback that is active when a profile ends
+        has moved eco off what Hearth wrote, which would otherwise read as somebody's edit and drop the record.
+        """
+        sb = self.setback
+        if current is not None and sb.get("active") and sb.get("eco_base") is not None and sb.get("eco_target") is not None:
+            if abs(current - float(sb["eco_target"])) < 0.01:
+                return float(sb["eco_base"])
+        return current
+
     async def _reconcile_night(self, now: datetime) -> None:
         """Write the profile's night temperature to the eco preset number, and put the old value back when it ends.
 
-        Nothing is written to a dormant room (it is done when the room resumes); a global switch that is off is the one
-        dormancy that still lets the value go back, because that hands the room back.
+        Nothing is written to a dormant room (it is done when the room resumes). Two dormancies still let the old value
+        go back, because the profile has ended and the spec says the value goes back then: a global switch that is off
+        (that hands the room back) and a paused house (the value is Hearth's to undo, whoever is home).
         """
-        if self.dormant and self.dormant_reason != DORMANT_DISABLED:
+        if self.dormant and self.dormant_reason not in (DORMANT_DISABLED, DORMANT_PAUSED):
             return
         wanted = self._night_wanted()
+        if self.dormant_reason == DORMANT_PAUSED and wanted is not None:
+            return  # a profile that is still on writes nothing to a paused room
         record = self._profile_state().get("night")
         if wanted is None and record is None:
             return
-        plan = plan_night(wanted, record, self.vtherm.preset_temp(PRESET_ECO))
+        current = self.vtherm.preset_temp(PRESET_ECO)
+        plan = plan_night(wanted, record, self._eco_without_setback(current))
         if plan.action in ("write", "restore") and self.setback.get("active"):
-            # The cold-morning setback raised eco from the value being replaced: end it first so it does not put a stale value back.
-            await self._restore_setback(now, "profile")
-            plan = plan_night(wanted, record, self.vtherm.preset_temp(PRESET_ECO))
+            # The cold-morning setback raised eco from the value being replaced: end it first so it does not put a stale
+            # value back over the one this writes.
+            seen = self._eco_without_setback(current)
+            if await self._restore_setback(now, "profile"):
+                current = seen  # what the setback's restore wrote
+            else:
+                current = self.vtherm.preset_temp(PRESET_ECO)
+            plan = plan_night(wanted, record, current)
         if plan.action == "wait":
             return
         if plan.action in ("write", "restore"):
             value = float(plan.value)
             if plan.action == "write" and self._night_refused == value:
                 return
-            current = self.vtherm.preset_temp(PRESET_ECO)
             lo = min(value, current if current is not None else value)
             hi = max(self.band[1], value) if plan.action == "restore" else self.band[1]
             reason = "profile_night" if plan.action == "write" else "profile_night_restore"

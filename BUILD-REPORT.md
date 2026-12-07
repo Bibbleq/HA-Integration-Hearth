@@ -148,6 +148,12 @@ real Versatile Thermostat or a real weather integration:
     4. Restart Home Assistant with *Guests* selected: the select still reads *Guests* and the room follows its schedule.
     5. Unload the Hearth entry: the weekday and weekend schedules come back on and the guests schedule stays off.
 
+  - Review fixes on the 0.8 branch (no version bump):
+    - A profile that ends while the cold-morning setback is active now gives eco back: the night temperature is judged on
+      eco as it was before the setback raised it, so the setback is ended first and eco returns to the normal value
+      instead of staying at the profile's (`mech_profile._reconcile_night`; D78).
+    - The night temperature goes back when the profile ends in a paused house, as the spec says, not when somebody comes
+      home; a profile still on writes nothing to a paused room (D78).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and
