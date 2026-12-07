@@ -291,6 +291,7 @@ class LearningMixin:
             }
             self._arm_coalesce_timer()
         self._handle_override(now, kind, old_preset, new_preset, magnitude, origin)
+        self._on_driver_external_change(now, origin)  # D71, D79: a person's change ends an arrival preheat or a hold
 
     # ------------------------------------------------------------- stepped changes (D67)
 
@@ -429,7 +430,7 @@ class LearningMixin:
     ) -> None:
         if not self.enabled(SWITCH_LEARNING):
             return
-        if self.dormant:
+        if self.dormant and not (origin == ORIGIN_HUMAN and self.paused_driving):
             self._ignore_override(now, kind, "dormant")
             return
         affected = tuple(self.affected_presets)
@@ -471,14 +472,19 @@ class LearningMixin:
         last_q = self.ledger.last_entry_at()
         schedule_on = self.enabled("schedule") and not self.schedule_model.is_empty
         recent_wb = self.schedule_model.recent_warm_by(now, self.tz, timedelta(hours=6)) if schedule_on else None
+        since_eta = self.arrival_minutes_since_eta(now)
+        if since_eta is not None and since_eta <= 360 and (recent_wb is None or since_eta < (now - recent_wb.start).total_seconds() / 60):
+            recent_wb_minutes = since_eta  # D72: an expected arrival counts as a warm-by time for attributing a bump
+        else:
+            recent_wb_minutes = ((now - recent_wb.start).total_seconds() / 60) if recent_wb else None
         return OverrideContext(
-            dormant=self.dormant,
+            dormant=self.dormant and not self.paused_driving,
             forecast_stale=not self.forecast_fresh(now),
             active_preset=active_preset,
             affected_presets=tuple(self.affected_presets),
             skip_state=self.skip.get("status", "idle"),
             skip_ended_minutes_ago=self.skip_ended_minutes_ago,
-            minutes_since_warm_by=((now - recent_wb.start).total_seconds() / 60) if recent_wb else None,
+            minutes_since_warm_by=recent_wb_minutes,
             t_rm=self.running_mean.t_rm,
             t_ref=float(self.const("t_ref")),
             cold_rm_margin=float(self.const("slope_error_cold_margin")),

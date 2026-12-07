@@ -129,7 +129,7 @@ class SkipMixin:
         if now > decision_time + late_window or now >= self.skip_end_time(today):
             self._mark_skip_decided(today, SkipDecision(False, "missed"), now)
             return
-        in_scope = self.enabled(SWITCH_SKIP) and not self.dormant and not self.standdown_active
+        in_scope = self.enabled(SWITCH_SKIP) and not self.dormant and not self.standdown_active and not self.driving
         decision = self._skip_decision_for(today, now, in_scope=in_scope, indoor=self.snapshot.current_temp)
         if decision.reason == "forecast_stale":
             # Fail toward heating normally, but keep trying for the late window in case a fetch lands.

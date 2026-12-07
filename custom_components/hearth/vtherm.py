@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     ATTR_PRESET_MODE,
+    SERVICE_SET_HVAC_MODE,
     SERVICE_SET_PRESET_MODE,
     HVACAction,
     HVACMode,
@@ -243,4 +245,13 @@ class VThermAdapter:
             CLIMATE_DOMAIN,
             SERVICE_SET_PRESET_MODE,
             {ATTR_ENTITY_ID: self.entity_id, ATTR_PRESET_MODE: preset},
+        )
+
+    async def set_hvac_mode(self, hvac_mode: str) -> None:
+        """Turn the thermostat on or back off. Used only when an arrival or a hold starts a room that was off (D70)."""
+        await async_call_service(
+            self.hass,
+            CLIMATE_DOMAIN,
+            SERVICE_SET_HVAC_MODE,
+            {ATTR_ENTITY_ID: self.entity_id, ATTR_HVAC_MODE: hvac_mode},
         )
