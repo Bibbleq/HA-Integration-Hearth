@@ -144,6 +144,43 @@ async def test_a_new_call_replaces_the_old_hold(hass: HomeAssistant, hass_storag
     assert presets(services) == ["comfort", "boost", "eco"]
 
 
+async def test_a_started_hold_replaced_by_one_that_waits_and_then_cleared_puts_the_room_back(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """The return moved later: a new call with `warm_by` replaces the started hold and waits for its start. The room is still on
+    the first hold's preset, so clearing the second still has to restore what the room was found on, and say so."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0))
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    await hold(hass, preset="comfort", minutes=180)
+    assert presets(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    freezer.move_to(local(today, 12, 10))
+    await hold(hass, preset="boost", warm_by=local(today, 20, 0), minutes=60)
+    assert room.hold_state is not None and not room.hold_started
+    freezer.move_to(local(today, 12, 20))
+    await clear(hass)  # the trip was cancelled
+    assert presets(services) == ["comfort", "eco"], "room left on the first hold's comfort in a paused house"
+    assert [e.data["why"] for e in ended] == ["replaced", "cleared"]
+    assert len(expired) == 1 and expired[0].data["restored"] is True and expired[0].data["reason"] == "cleared"
+
+
+async def test_a_chain_of_replacements_that_runs_out_still_puts_the_room_back(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0))
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    await hold(hass, preset="comfort", minutes=60)
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    await hold(hass, preset="comfort", warm_by=local(today, 20, 0), minutes=30)  # until 20:30; its start is hours away
+    await tick(hass, freezer, local(today, 12, 5))
+    assert room.hold_state is not None and not room.hold_started
+    await hold(hass, preset="comfort", until=local(today, 12, 30))  # a third call replaces the waiting one, and is short enough to run out
+    await tick(hass, freezer, local(today, 12, 31))
+    assert presets(services)[-1] == "eco" and room.hold_state is None
+    assert len(expired) == 1
+
+
 async def test_an_open_window_makes_the_hold_wait(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
     today, room = await live_room(hass, hass_storage, services, freezer, window="on")
     await hold(hass, preset="comfort", minutes=180)

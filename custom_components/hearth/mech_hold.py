@@ -142,6 +142,7 @@ class HoldMixin:
         if not await self._start_driven_preset(now, hold["preset"], "hold", restore):
             return
         self.standdown.clear()  # an explicit instruction: an earlier stand-down does not outrank it
+        hold.pop("carried_preset", None)
         hold.update({"started_at": now.isoformat(), "restore": restore, "suspended": False})
         self.sched["applied_key"] = f"hold:{hold['set_at']}"
         self._mark_settle("preheat", now)
@@ -183,9 +184,12 @@ class HoldMixin:
             return
         paused = self.dormant_reason == DORMANT_PAUSED
         restored = False
-        put_back = hold.get("started_at") and paused and hold.get("restore") is not None
+        # What Hearth left the room on: this hold's preset once it has started, else the preset of the hold it replaced
+        # (a replacement that is still waiting carries that hold's restore record, and the room is still on its preset).
+        wrote = hold["preset"] if hold.get("started_at") else hold.get("carried_preset")
+        put_back = paused and hold.get("restore") is not None and wrote is not None
         if put_back and self._driver_blocked(paused=True, starting=False, window_wins=True) is None and not self.observing and self.global_active:
-            restored = await self._restore_driven(now, hold["restore"], hold["preset"], "hold")
+            restored = await self._restore_driven(now, hold["restore"], wrote, "hold")
         self.sched.pop("applied_key", None)
         self._mark_settle("preheat", now)
         self._diagnostic("hold", f"Hold ended: {why}")
@@ -241,8 +245,10 @@ class HoldMixin:
         }
         old = self.hold_state
         if old is not None:
-            if old.get("started_at") and self.dormant_reason == DORMANT_PAUSED:
-                new["restore"] = old.get("restore")  # still what the room looked like before any hold: keep it for the new one
+            carried = old["preset"] if old.get("started_at") else old.get("carried_preset")  # what the room is still on from an earlier call
+            if carried is not None and old.get("restore") is not None and self.dormant_reason == DORMANT_PAUSED:
+                new["restore"] = old["restore"]  # still what the room looked like before any hold: keep it for the new one
+                new["carried_preset"] = carried  # and the room stays on this until the new hold starts or ends
             self._drop_hold(now, "replaced")
         self.mechanisms["hold"] = new
         self._schedule_save()
