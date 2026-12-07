@@ -495,6 +495,9 @@ preset, for rooms whose schedule switch is on, even if a warm-up had set comfort
 same evaluation under its usual rules (it writes if the target differs from Hearth's last write), and skip, setback and
 preheat follow their existing rules; nothing new was invented for them.
 
+Amended by D71: a room that is driving (an arrival latch or a started hold) keeps what it is doing when the pause ends
+and does not apply the current block; see D71 and D79.
+
 ## D47. A person's change, an automation's change
 
 Each external change to the VTherm (the ones the override detector already treats as manual, D26) is classified by the
@@ -860,3 +863,104 @@ Saving the options form keeps every option it does not carry (the stored schedul
 a submission that leaves the setting out keeps the current one, because the field defaults to it. The existing rule that
 an optional entity field (weather, outdoor sensor, workday, Scheduler entities) left out of a submission is cleared is
 untouched.
+
+
+## D70. An expected arrival lets preheat act in a paused room
+
+`hearth.expect_arrival` (`eta_minutes` or `arrive_at`, optional `rooms`, `source`, `hold_minutes`) tells Hearth somebody is
+on the way. A room that is dormant with reason `paused` then plans as if the pause ended at the ETA, using the same
+numbers normal preheat uses (the room's own warming rate, the forecast outdoor temperature, the safety factor, the
+`max_preheat_min` cap). The rule is in `core.arrival.plan_arrival`:
+
+- The block in force at the ETA is comfort or boost: warm by the ETA, start = ETA minus lead. A start already past means
+  start now.
+- The block at the ETA is eco or frost and a warm-by block follows: plan that block exactly as normal preheat would.
+- Neither: the room does nothing. The schedule says the room is empty at that hour. A room that should be warm anyway
+  is the automation's call, made with `hearth.hold` (D79). A bedroom on eco with nothing due on a daytime arrival
+  stays on eco.
+
+Only preheat acts. Adaptive comfort keeps writing the target of the preset it started; skip, setback and the schedule's
+own block changes stay dormant, the dormant reason stays `paused` and any other reason (window, safety, central frost)
+still wins, except that an open window does not stop an arrival from starting (the same ruling as D62). Starting a room
+means `climate.set_hvac_mode heat` first if the thermostat is off (a paused house is the only place an off thermostat is
+started), then the preset, both through `hearth_call.async_call_service` (D74). Rooms start at different times because
+each has its own lead.
+
+A second `expect_arrival` replaces the first, so an ETA sensor can keep calling as its estimate moves; `cancel_arrival`
+ends it. `arrival_hold_min` (Tier 2, default 60, per room, on the options form) is how long a started room stays warm
+after the latest ETA with nobody home. `hold_minutes` on the call overrides it for that call. An arrival can be told
+before the pause begins; the rooms plan for it once the pause is on, and a house that is not paused ignores it.
+
+## D71. Arrival preheat latches, survives the pause ending, and restores what it found
+
+A started arrival is latched like D62 (kind, preset, block key, started at, start temperature, target) and persisted with
+the room's state. The latch does not flap as the room warms or as the ETA is re-sent. An ETA that moves later does not
+un-start a room; one that moves earlier can start rooms sooner (`core.arrival.decide_arrival`).
+
+**D46 amended: arrival.** When the pause ends, a room with a latch keeps it and `_handle_resume` returns without applying
+the current block, so the drop to eco at the moment somebody walks in is gone. The latch ends when its block starts (for an
+arrival at a comfort block, the block after it), the same as D62; the block current at that moment is already on. A room
+without a latch applies the current block exactly as D46 always did. Holds (D79) are covered by the same amendment.
+
+**Nobody arrives.** Each started room lets go at its own expiry: the latest ETA plus its stay-warm time. It is put back
+to the preset (and `hvac_mode`, when Hearth turned it on) it recorded before its first arrival write, but only if the
+thermostat is still as Hearth left it; if somebody or something else has changed it, nothing is written and the event
+says `restored: false`. `hearth.cancel_arrival` does the same at once. Either way each room fires `hearth_arrival_expired`
+(room, entry_id, vtherm, reason `expired` or `cancelled`, `restored`, `last`), with `last: true` on the final one, and
+one event with `room: null` and `last: true` when the arrival ends with no room started, so Home Assistant can re-run its
+own away rules. Deep setback stays the single owner of the eco decision.
+
+The global kill switch, a room's schedule or preheat switch turned off, observe on, a person's change, or any dormancy
+other than `paused` ends the latch without restoring. The arrival itself is held by the global state and persisted, so a
+restart carries on and a reload does not write twice.
+
+## D72. Arrival warm-ups feed the warming rate
+
+An arrival warm-up is a clean heating run: the largest deficits the house sees under full load, which is the evidence the
+warming-rate fit is short of. A paused room's run used to be tainted by dormancy; a driving room's is not, and it carries
+on through the pause ending. The arrival itself writes no ledger entry, no boost event, no schedule hint and no
+stand-down. A person's change after arriving follows the normal override rules, and the last ETA the room was told about counts
+as a warm-by time when attributing a bump (up to six hours after it), so a bump just after the ETA is a
+`preheat_shortfall` as after any warm-by time. A human change while the room is driving
+under a pause ends the latch and stands the room down as an override; an automation's change under a pause is ignored,
+as every change under a pause is.
+
+## D73. Arrival state is visible on a house sensor and on each room
+
+`binary_sensor.hearth_arrival_expected` (owner entry only): on while an arrival is live; attributes `eta`, `source`,
+`expires`, `rooms_started`, `rooms_waiting` (each with its start time). `sensor.hearth_<room>_next_block` gains
+`arrival_eta`, `arrival_start`, `arrival_latched` and reads "arrival preheat since HH:MM" while latched. The dormant
+binary sensor keeps reason `paused` and gains `arrival_preheat: true`. All times are UTC ISO strings, as every Hearth
+attribute.
+
+## D79. `hearth.hold`: an instruction Hearth follows and forgets
+
+Hearth does not carry the rules for every scenario: it provides the mechanism and the signals and the away automation
+decides who, when and whether. `hearth.hold` (`rooms`, `preset` default comfort, `until` or `minutes`, optional `warm_by`
+and `reason`) keeps rooms on a preset until a set time. `minutes` counts from `warm_by` when one is given, otherwise from
+now (`core.hold.resolve_hold`). With `warm_by` the room starts at warm-by minus its own lead (the same lead normal
+preheat would use for that preset); without it, at once. `hearth.clear_hold` ends one early.
+
+- Blocks that would start inside the hold are skipped, and preheat, skip and setback do not drive the room. At the end the
+  room applies whatever block is current then.
+- It is never learnt from: no ledger entry, no boost event, no stand-down. Heating runs inside it still feed the
+  warming rate. A boost stays a signal Hearth learns from (D60 unchanged).
+- It acts in a paused house (preset and adaptive writes only) and survives the pause ending (D46 amended by D71). A hold
+  that ends while the house is still paused puts the room back to what it found, as an arrival does, and fires
+  `hearth_arrival_expired` as well as `hearth_hold_ended`; otherwise the schedule applies the current block.
+- An open window, safety or central frost make a hold wait, and it still ends at its own time. A person's change (or an
+  automation's change on a room that is not paused) during a started hold ends it as an override (`why: override`)
+  and is learnt as a normal override.
+- One hold per room. A new call replaces the old one (`why: replaced`); if the old one had started in a paused house the
+  new one carries its restore record, so the room still goes back to what it was before any hold. Persisted across
+  restarts. Observe-only rooms make no hold.
+- `next_block` gains `hold` (preset, warm_by, until, reason, started) and reads "comfort until 22:15 (hold)" once started.
+  `hearth_hold_ended` carries room, entry_id, vtherm and `why` (expired, override, cleared, replaced).
+
+## D80. The missed block
+
+`sensor.hearth_<room>_next_block` gains `missed_block` (preset, started, ended): the most recent warm-by block that
+ended while the house was paused (`core.missed.update_missed`). It stays set when the pause ends, so an automation that
+sees the house come back can read it and decide whether to ask for a hold, and it clears when the room's next warm-by
+block starts. Hearth reports it and never acts on it. A block that ends with the house home is not missed. It is
+persisted with the room's state.
