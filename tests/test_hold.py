@@ -318,11 +318,21 @@ async def test_every_hold_write_carries_the_parent_context(hass: HomeAssistant, 
 
 
 async def test_a_hold_is_never_learnt_from(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
-    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), settings={"learning": True})
+    """In a live room, where a change would be learnt (a paused room learns nothing anyway), with automations counted as people
+    so that only Hearth recognising its own hold write can explain the absence of a ledger entry or a stand-down."""
+    today, room = await live_room(hass, hass_storage, services, freezer, settings={"learning": True})
+    hass.data[DOMAIN]["defaults"]["learn_from_automations"] = True
     await hold(hass, preset="boost", minutes=60)
     set_vtherm(hass, preset="boost", current=18.5, target=22.0, outdoor=5.0)
     await hass.async_block_till_done()
+    assert room.hold_started and room.dormant_reason is None
     assert room.ledger.entries == [] and not room.standdown_active and room.learning.get("boost_events") is None
+    # the control: the same change made by somebody else, with no hold to explain it, is learnt in this room
+    await clear(hass)
+    freezer.tick(60)
+    human(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.standdown_active
 
 
 # ---------------------------------------------------------------- the missed block (D80)
@@ -476,21 +486,6 @@ async def test_a_restart_mid_hold_with_the_vtherm_not_ready_puts_the_hold_back_w
     assert room.hold_started and not room.standdown_active
     after = preset_calls(services)[1:]
     assert after and set(after) == {"comfort"}
-
-
-async def test_a_hold_is_never_learnt_from_in_a_live_room(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
-    """The paused-room test above proves little: nothing is learnt in a paused room anyway. In a live room a change would be."""
-    today, room = await live_room(hass, hass_storage, services, freezer, settings={"learning": True})
-    await hold(hass, preset="boost", minutes=60)
-    set_vtherm(hass, preset="boost", current=18.5, target=22.0, outdoor=5.0)
-    await hass.async_block_till_done()
-    assert room.hold_started and room.hold_state is not None
-    assert room.ledger.entries == [] and not room.standdown_active and room.learning.get("boost_events") is None
-    # the control: the same change made by a person, not by a hold, is learnt in this room
-    await clear(hass)
-    human(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
-    await hass.async_block_till_done()
-    assert room.standdown_active
 
 
 # ---------------------------------------------------------------- a hold and the forecast skip
