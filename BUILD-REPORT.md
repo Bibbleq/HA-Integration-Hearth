@@ -178,6 +178,8 @@ real Versatile Thermostat or a real weather integration:
     - Tests strengthened: `test_a_hold_is_never_learnt_from` now runs in a live room with automations counted as people, so only
       Hearth recognising its own write explains the absence of a ledger entry; the restart mid-arrival and mid-hold cases now
       also run with a Scheduler source that fires its slot on hand-back, and with the VTherm not ready at the reload.
+    - The profile subentry's Edit button now has a label (`config_subentries.profile.initiate_flow.reconfigure`, a key Home
+      Assistant's schema supports, as core integrations such as Anthropic use it), in `strings.json` and `translations/en.json`.
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

@@ -66,6 +66,7 @@
     "profile": {
       "entry_type": "Profile",
       "initiate_flow": {
+        "reconfigure": "Edit profile",
         "user": "Add profile"
       },
       "step": {
