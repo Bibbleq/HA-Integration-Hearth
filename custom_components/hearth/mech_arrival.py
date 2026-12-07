@@ -202,6 +202,7 @@ class ArrivalMixin(HoldMixin):
         self._track_missed_block(now)
         await self._evaluate_hold(now)
         await self._evaluate_arrival(now)
+        self._reapply_driven = False  # asked for once: a room that could not take it is left to the VTherm's own restore
         self._arm_driver_timer(now)
 
     async def _evaluate_arrival(self, now: datetime) -> None:
@@ -277,6 +278,7 @@ class ArrivalMixin(HoldMixin):
         elif (release := _dt(latch.get("release_at"))) is not None and now >= release:
             reason = "released"
         if reason is None:
+            await self._reassert_driven_preset(now, latch["preset"], "arrival")
             return
         await self._end_arrival(now, reason, put_back=put_back, fire=put_back and reason == "expired")
 

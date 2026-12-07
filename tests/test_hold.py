@@ -19,7 +19,11 @@ from .conftest import make_entry, seed_store, set_numbers, set_vtherm, setup_roo
 from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same
 from .test_forecast_skip import local
 from .test_pause_and_origin import PAUSED, human, toggle
+from .test_profiles import live_room as scheduler_room
+from .test_profiles import preset_calls
 from .test_schedule import opts, tick
+from .test_scheduler_source import WEEKDAY_ID, WEEKEND_ID, env  # noqa: F401  (env is a fixture)
+from .test_startup import initialising
 
 
 async def hold(hass: HomeAssistant, **data) -> None:
@@ -253,3 +257,140 @@ async def test_the_missed_block_survives_a_restart(hass: HomeAssistant, hass_sto
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(NEXT).attributes["missed_block"]["preset"] == "comfort"
+
+
+# ---------------------------------------------------------------- a Scheduler writes over a hold (D48, D55)
+
+
+async def switch_on(hass: HomeAssistant, entity_id: str) -> None:
+    """What the Home Mode automation does to a schedule Hearth keeps off."""
+    await hass.services.async_call("switch", "turn_on", {"entity_id": entity_id}, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def test_a_hold_is_put_back_after_a_scheduler_slot_writes_over_it(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    """The source is switched off again and the schedule puts its own block back (D48). A hold's block is not the
+    schedule's, and the schedule stands aside while the room is driving, so the hold has to put its own preset back."""
+    room = await scheduler_room(hass, hass_storage, env, freezer)
+    await hold(hass, preset="comfort", minutes=180)
+    assert preset_calls(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)
+    await hass.async_block_till_done()
+    freezer.tick(600)
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.0, target=15.0)
+    await switch_on(hass, WEEKDAY_ID)
+    assert hass.states.get(WEEKDAY_ID).state == "off"
+    after = preset_calls(services)[1:]
+    assert after and set(after) == {"comfort"}, "the hold's preset was not put back"  # (the mocked service does not move the VTherm, so a second evaluation may repeat it)
+    assert room.hold_started and not room.standdown_active  # the Scheduler's write was nobody's override
+
+
+async def test_a_schedule_switched_on_outside_a_hold_still_gets_its_block_back(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    """Control for the test above: with no hold the room's own block goes back, as before."""
+    room = await scheduler_room(hass, hass_storage, env, freezer, hour=17)
+    block = room.current_block(dt_util.utcnow())
+    assert block.preset == "comfort"
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)
+    await hass.async_block_till_done()
+    services["set_preset"].clear()
+    freezer.tick(600)
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.0, target=15.0)
+    await switch_on(hass, WEEKDAY_ID)
+    calls = preset_calls(services)
+    assert calls and set(calls) == {"comfort"}
+
+
+async def test_a_persons_change_after_the_hold_was_put_back_is_not_fought(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    """The D47 distinction still decides: only writes that are nobody's decision are put back, a person's ends the hold."""
+    room = await scheduler_room(hass, hass_storage, env, freezer)
+    await hold(hass, preset="comfort", minutes=180)
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)
+    await hass.async_block_till_done()
+    freezer.tick(600)
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.0, target=15.0)
+    await switch_on(hass, WEEKDAY_ID)
+    assert set(preset_calls(services)[1:]) == {"comfort"}
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)  # the put-back lands
+    await hass.async_block_till_done()
+    written = len(preset_calls(services))
+    freezer.tick(600)
+    human(hass, preset="eco", current=18.0, target=15.0)  # somebody turns the room down
+    await hass.async_block_till_done()
+    assert room.hold_state is None
+    assert len(preset_calls(services)) == written  # nothing written back over them
+
+
+async def test_a_person_cannot_be_overruled_by_a_reapply_still_pending(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    """A put-back is only ever asked for by the paths that read a change as not anyone's decision. An automation that turns a
+    room down outside a pause is an override that ends the hold (D79), and nothing is written over it."""
+    room = await scheduler_room(hass, hass_storage, env, freezer)
+    await hold(hass, preset="comfort", minutes=180)
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)
+    await hass.async_block_till_done()
+    freezer.tick(600)
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0)  # an automation, with no Scheduler involved
+    await hass.async_block_till_done()
+    assert room.hold_state is None and preset_calls(services) == ["comfort"]
+
+
+async def test_a_restart_mid_hold_with_a_scheduler_source_puts_the_hold_back(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    """Unload hands the schedules back on and the Scheduler fires its slot; the hold that carries on must not be left on it."""
+    room = await scheduler_room(hass, hass_storage, env, freezer)
+    entry = room.entry
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    await hold(hass, preset="comfort", minutes=120)
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert preset_calls(services) == ["comfort"]
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.5, target=15.0, outdoor=5.0)
+    env.fire_on_enable(WEEKEND_ID, preset="eco", current=18.5, target=15.0, outdoor=5.0)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.hold_started and room.dormant_reason == "paused"
+    assert preset_calls(services)[0] == "comfort" and set(preset_calls(services)) == {"comfort"} and len(preset_calls(services)) >= 2
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, dt_util.utcnow() + timedelta(minutes=121))
+    assert preset_calls(services)[-1] == "eco" and room.hold_state is None  # and it still ends and restores
+
+
+async def test_a_restart_mid_hold_with_the_vtherm_not_ready_puts_the_hold_back_when_it_returns(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await scheduler_room(hass, hass_storage, env, freezer)
+    entry = room.entry
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    await hold(hass, preset="comfort", minutes=120)
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    initialising(hass)  # the VTherm is reloading as well, so the Scheduler's slot on hand-back reaches nothing
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.hold_started and preset_calls(services) == ["comfort"]  # nothing is written to a VTherm that is not ready
+    freezer.tick(timedelta(milliseconds=300))
+    set_vtherm(hass, preset="eco", current=18.5, target=15.0, outdoor=5.0)  # it comes back on the Scheduler's preset: no user, not what the hold asked for
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+    assert room.hold_started and not room.standdown_active
+    after = preset_calls(services)[1:]
+    assert after and set(after) == {"comfort"}
+
+
+async def test_a_hold_is_never_learnt_from_in_a_live_room(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    """The paused-room test above proves little: nothing is learnt in a paused room anyway. In a live room a change would be."""
+    today, room = await live_room(hass, hass_storage, services, freezer, settings={"learning": True})
+    await hold(hass, preset="boost", minutes=60)
+    set_vtherm(hass, preset="boost", current=18.5, target=22.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_started and room.hold_state is not None
+    assert room.ledger.entries == [] and not room.standdown_active and room.learning.get("boost_events") is None
+    # the control: the same change made by a person, not by a hold, is learnt in this room
+    await clear(hass)
+    human(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.standdown_active

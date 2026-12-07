@@ -532,6 +532,15 @@ neither saw it, the change is handled as usual and the source event then takes i
 external change. A real person's change within 15 s of a re-enable can be misread as the Scheduler's; that is the price
 of the window.
 
+Amended (0.8 review): "its own current block" includes what a hold or an arrival latch is driving. The schedule stands
+aside while a room is driving, so forgetting the applied block was not enough: the paths that read a change as nobody's
+decision (a source switched back on, a VTherm restoring itself under D55, a boost ending) now also ask the driver to put
+its preset back, and a started hold or latch that finds the VTherm on another preset writes its own again, once, when it
+can be written to (not while the VTherm is unavailable, off or in safety; D55 asks again when it is back). A person's
+change never gets there: it ends the hold or latch first (D47, D71, D79). Taking a room over finds the same thing after a
+reload: a source that is on when Hearth switches it off has just fired its slot (the hand-back of the room that was
+unloaded), so the applied block is forgotten and what the room is driving, the profile's block included, is put back.
+
 ## D49. Observe only: a per-room switch, and which rooms start in it
 
 `switch.hearth_<room>_observe` is a Tier 1 setting like the mechanism switches, stored in the room's `settings`

@@ -271,6 +271,7 @@ class SchedulerSourceMixin:
 
     async def _async_reapply_own_block(self) -> None:
         self.sched.pop("applied_key", None)
+        self._reapply_driven = True  # the schedule stands aside while a hold or an arrival drives: it puts its own preset back
         await self.async_evaluate("scheduler_source_reapply")
 
     async def _async_reassert_sources(self) -> None:
@@ -510,6 +511,7 @@ class SchedulerSourceMixin:
     async def _take_over(self, now: datetime) -> None:
         ids = self._keep_off_ids()
         found_on = self._found_on(ids)  # before the switch-off changes what is on
+        came_on = [e for e in ids if (state := self.hass.states.get(e)) is not None and state.state == STATE_ON]
         if not await self._call_sources("turn_off", ids):
             return  # retried on the next evaluation
         only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
@@ -520,6 +522,12 @@ class SchedulerSourceMixin:
         self._took_over_at = now
         self._diagnostic("scheduler_takeover", f"Hearth owns this room's schedule; switched off {', '.join(ids)}")
         self._arm_enabled_timer(now)
+        if came_on:
+            # A schedule that is on fires its current slot the moment it was enabled (D48), which is what a reload does by
+            # handing the room back first. Whatever the block, the profile or a hold or arrival under it was applying, the
+            # room now holds the Scheduler's preset, so forget that the block was applied and put back what is driving.
+            self.sched.pop("applied_key", None)
+            self._reapply_driven = True
 
     async def _take_over_new_ids(self, now: datetime) -> None:
         """A schedule that became safe to switch off since the take-over (a peer room came up) is switched off too."""
