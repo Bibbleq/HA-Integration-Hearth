@@ -46,6 +46,14 @@ class WriteLog:
         del self.records[: -self.max_len]
         return rec
 
+    def discard(self, record: WriteRecord) -> bool:
+        """Take back a record whose write did not happen (D82). Matched by identity, so an identical later record stays."""
+        for i in range(len(self.records) - 1, -1, -1):
+            if self.records[i] is record:
+                del self.records[i]
+                return True
+        return False
+
     def made_by_us(self, entity_id: str, value, at: datetime, window: timedelta) -> bool:
         """True if we wrote `value` to `entity_id` within `window` before `at`."""
         target = _norm(value)
