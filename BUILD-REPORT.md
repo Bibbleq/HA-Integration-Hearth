@@ -100,6 +100,22 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **Unreleased / 0.8.0** (first part of the 0.8 build: nothing here is released or version-bumped yet).
+  - Time-to-comfort sensors (D69): `sensor.hearth_<room>_time_to_comfort` per room and `sensor.hearth_time_to_comfort_max`
+    for the house. Calculation in `core.preheat.time_to_comfort`; kept up to date while the house is paused.
+  - Parent context on every service call (D74): one helper, `hearth_call.async_call_service`; Hearth's own override
+    classification (D47) is unchanged.
+  - `schedule_source` room option (D75): `scheduler` (default, what existing rooms read as) or `explicit`. A
+    scheduler-to-explicit change hands the Scheduler schedules back from the list Hearth took over.
+  - Verify on the live system:
+    1. `sensor.hearth_<room>_time_to_comfort` reads a sane number for each room (compare with `sensor.hearth_<room>_warming_rate`
+       and the room's deficit), and `sensor.hearth_time_to_comfort_max` names the slowest live room. Turn the pause on
+       and check both keep moving as the rooms cool.
+    2. A Hearth write shows a context with a `parent_id` in the logbook / event data (for instance a preset change
+       made at a block boundary), and the following VTherm state change is not read as an override.
+    3. Open the room options: *Schedule source* is *Scheduler schedules* for every existing room, and saving the form
+       unchanged changes no option.
+
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and
