@@ -169,6 +169,10 @@ real Versatile Thermostat or a real weather integration:
     - Expiry or cancel of an arrival latch or a hold while the VTherm is unavailable or not ready no longer forgets it without
       restoring: it is kept, marked `ending` (persisted), and put back with its event once the VTherm is back
       (`mech_arrival._defer_put_back`, `mech_hold._end_hold`; D66, D71, D79).
+    - The recorded target is now put back as well as the preset: a room found on a manual temperature (preset `none`) gets
+      `none` and then `climate.set_temperature` to that target when an arrival or a hold ends (`mech_arrival._restore_driven`,
+      `vtherm.set_temperature`, `room.async_set_target`); the VTherm following that write is not read as an override. A room
+      found with no preset attribute is logged at debug (D71).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

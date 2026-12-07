@@ -29,6 +29,7 @@ from .const import (
     DORMANT_TRANSIENT,
     DORMANT_WINDOW,
     EVENT_ARRIVAL_EXPIRED,
+    PRESET_NONE,
     SWITCH_PREHEAT,
     SWITCH_SCHEDULE,
 )
@@ -361,6 +362,8 @@ class ArrivalMixin(HoldMixin):
 
     def _capture_restore(self, now: datetime) -> dict[str, Any]:
         snap = self.snapshot
+        if snap.preset is None:
+            _LOGGER.debug("%s: the thermostat reports no preset: nothing to put back when this ends (target %s)", self.room_name, snap.target_temp)
         return {"preset": snap.preset, "hvac_mode": snap.hvac_mode, "target": snap.target_temp, "at": now.isoformat(), "hvac_set": False}
 
     async def _start_driven_preset(self, now: datetime, preset: str, reason: str, restore: dict[str, Any]) -> bool:
@@ -384,6 +387,10 @@ class ArrivalMixin(HoldMixin):
         done = False
         if found and found != wrote and snap.preset == wrote:
             done = await self.async_set_preset(found, now, f"{reason}_restore")
+            target = restore.get("target")
+            if done and found == PRESET_NONE and target is not None:
+                # A manual temperature has no preset to bring its target back: say it as well
+                done = await self.async_set_target(float(target), now, f"{reason}_restore") or done
         elif found and found != wrote:
             self._diagnostic(reason, f"Left the room as it is ({snap.preset}): not as Hearth set it ({wrote})")
         if restore.get("hvac_set") and restore.get("hvac_mode") == HVACMode.OFF and snap.hvac_mode == HVACMode.HEAT:

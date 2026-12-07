@@ -199,6 +199,8 @@ class LearningMixin:
                 # the preset's own temperature carries their context and is theirs (D67).
                 self._ignore_override(now, "temp", "vtherm_reapply")
                 return
+            if self.write_log.made_by_us(self.vtherm.entity_id, new_target, now, window):
+                return  # the manual setpoint Hearth put back when an arrival or a hold ended
             number_entity = None
             for preset in (new_preset,) if new_preset else ():
                 number_entity = self.vtherm.preset_number_entity(preset)

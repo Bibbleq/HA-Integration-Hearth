@@ -637,6 +637,18 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         _LOGGER.info("%s: switched preset to %s (%s)", self.room_name, preset, reason)
         return True
 
+    async def async_set_target(self, target: float, now: datetime, reason: str) -> bool:
+        """Put a manual setpoint back (the room was found on preset none). Records the write before making it."""
+        self.write_log.record(self.vtherm.entity_id, target, now, reason)
+        try:
+            await self.vtherm.set_temperature(target)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("%s: setting the target %s failed: %s", self.room_name, target, err)
+            return False
+        self.last_write = {"preset": None, "value": target, "at": now.isoformat(), "reason": reason}
+        _LOGGER.info("%s: set the target to %s (%s)", self.room_name, target, reason)
+        return True
+
     # ------------------------------------------------------------- services
 
     # ------------------------------------------------------------- diagnostics

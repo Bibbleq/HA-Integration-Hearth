@@ -16,7 +16,7 @@ from custom_components.hearth.const import DOMAIN
 from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 
 from .conftest import VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room
-from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same
+from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same, temps  # noqa: F401  (temps is a fixture)
 from .test_forecast_skip import local
 from .test_pause_and_origin import PAUSED, human, toggle
 from .test_profiles import live_room as scheduler_room
@@ -229,6 +229,16 @@ async def test_a_hold_cleared_while_the_vtherm_is_away_waits_for_it_and_survives
     await hass.async_block_till_done()
     assert presets(services) == ["comfort", "eco"] and room.hold_state is None
     assert [e.data["why"] for e in ended] == ["cleared"] and len(expired) == 1 and expired[0].data["reason"] == "cleared"
+
+
+async def test_a_hold_that_ends_puts_a_manual_temperature_back_too(hass: HomeAssistant, hass_storage, services, hvac, temps, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), preset="none", target=18.0)
+    await hold(hass, preset="comfort", minutes=60)
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 13, 1))
+    assert presets(services) == ["comfort", "none"]
+    assert [c.data["temperature"] for c in temps] == [18.0]
 
 
 async def test_an_open_window_makes_the_hold_wait(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:

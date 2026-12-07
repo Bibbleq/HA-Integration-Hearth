@@ -912,8 +912,11 @@ arrival at a comfort block, the block after it), the same as D62; the block curr
 without a latch applies the current block exactly as D46 always did. Holds (D79) are covered by the same amendment.
 
 **Nobody arrives.** Each started room lets go at its own expiry: the latest ETA plus its stay-warm time. It is put back
-to the preset (and `hvac_mode`, when Hearth turned it on) it recorded before its first arrival write, but only if the
-thermostat is still as Hearth left it; if somebody or something else has changed it, nothing is written and the event
+to the preset and target (and `hvac_mode`, when Hearth turned it on) it recorded before its first arrival write, but
+only if the thermostat is still as Hearth left it. A room found on a preset gets that preset back, which brings its own
+target; a room found on preset `none` (a manual temperature) gets preset `none` and then `climate.set_temperature` to the
+recorded target, the person's own value, so not clamped to the band. A room found with no preset attribute has nothing
+recorded to put back and says so in the debug log (holds restore the same way); if somebody or something else has changed it, nothing is written and the event
 says `restored: false`. `hearth.cancel_arrival` does the same at once. Either way each room fires `hearth_arrival_expired`
 (room, entry_id, vtherm, reason `expired` or `cancelled`, `restored`, `last`), with `last: true` on the final one, and
 one event with `room: null` and `last: true` when the arrival ends with no room started, so Home Assistant can re-run its
