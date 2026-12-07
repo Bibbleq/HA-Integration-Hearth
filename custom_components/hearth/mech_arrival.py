@@ -23,6 +23,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ARRIVAL_HOLD_MIN,
+    CONF_ARRIVAL_TURN_ON,
+    CONF_ARRIVAL_WINDOW_ENDS,
     DOMAIN,
     DORMANT_OFF,
     DORMANT_PAUSED,
@@ -33,7 +35,17 @@ from .const import (
     SWITCH_PREHEAT,
     SWITCH_SCHEDULE,
 )
-from .core.arrival import ACT_START, ArrivalPlan, ArrivalRequest, decide_arrival, plan_arrival
+from .core.arrival import (
+    ACT_START,
+    GATE_SKIP,
+    ArrivalPlan,
+    ArrivalRequest,
+    decide_arrival,
+    off_thermostat_gate,
+    plan_arrival,
+    window_ends_warmup,
+)
+from .core.hold import change_ends_hold
 from .core.preheat import warming_rate
 from .mech_hold import HoldMixin
 from .mech_learning import STANDDOWN_TIMED_PRESET
@@ -48,11 +60,13 @@ class ArrivalMixin(HoldMixin):
     """Arrival latch, the shared start and restore writes, and the wake-up timer for arrivals and holds."""
 
     arrival_plan: ArrivalPlan | None
+    arrival_skipped: bool
     _driver_timer: CALLBACK_TYPE | None
     _driver_timer_at: datetime | None
 
     def _init_arrival(self) -> None:
         self.arrival_plan = None
+        self.arrival_skipped = False  # an expected arrival that left this room alone because its thermostat is off (owner ruling 2026-12-07)
         self._driver_timer = None
         self._driver_timer_at = None
         self._init_hold()
@@ -99,6 +113,16 @@ class ArrivalMixin(HoldMixin):
     def _arrival_hold_min(self) -> float:
         return float(self.option(CONF_ARRIVAL_HOLD_MIN))
 
+    @property
+    def _turn_on_allowed(self) -> bool:
+        """The room's `arrival_turn_on` option: may an arrival (or a hold in a paused house) turn an off thermostat on."""
+        return bool(self.option(CONF_ARRIVAL_TURN_ON))
+
+    @property
+    def _window_ends_arrival(self) -> bool:
+        """The room's `arrival_window_ends` option: does an open window end an arrival warm-up."""
+        return bool(self.option(CONF_ARRIVAL_WINDOW_ENDS))
+
     def arrival_targeted(self, arrival: ArrivalRequest | None) -> bool:
         if arrival is None:
             return False
@@ -135,13 +159,15 @@ class ArrivalMixin(HoldMixin):
         started_at: datetime | None = None,
         now: datetime | None = None,
         window_wins: bool = False,
+        turn_on: bool = True,
     ) -> str | None:
         """The reason an arrival or a hold may not act on the room right now, or None.
 
         An open window does not stop an arrival (D57: the VTherm keeps the requested preset, as for D62), but it does
         make a hold wait (`window_wins`, D79). A VTherm that is blinking does not end one (D66, though nothing can start
         while it is), and a thermostat that is off is turned on, but only in a paused house, where an away automation is
-        the likely reason it is off.
+        the likely reason it is off, and only if the room's option allows it (`turn_on`: owner ruling 2026-12-07). Without
+        it an off thermostat blocks the start, and the room waits until somebody turns it on.
         """
         under = self._underlying_dormancy()
         if under is None or (under == DORMANT_WINDOW and not window_wins):
@@ -150,7 +176,7 @@ class ArrivalMixin(HoldMixin):
             return under if starting else None
         if under == DORMANT_OFF and paused:
             if starting:
-                return None
+                return None if turn_on else under
             if started_at is not None and now is not None and (now - started_at).total_seconds() < _HVAC_SETTLE_S:
                 return None
         return under
@@ -211,6 +237,7 @@ class ArrivalMixin(HoldMixin):
         paused = self.dormant_reason == DORMANT_PAUSED
         targeted = self.arrival_targeted(arrival)
         self.arrival_plan = None
+        self.arrival_skipped = False
         if arrival is None:
             self.arr.pop("overridden", None)  # a person's change only counts against the arrival it was made during
         if targeted and arrival is not None:
@@ -228,11 +255,18 @@ class ArrivalMixin(HoldMixin):
         if not self._arrival_enabled:
             return
         plan = self._plan_arrival(arrival)
-        self.arrival_plan = plan
         expires = self.arrival_expires(arrival)
-        if decide_arrival(plan, False, now, expires) != ACT_START or plan is None:
+        decision = decide_arrival(plan, False, now, expires)
+        if off_thermostat_gate(decision, self._underlying_dormancy() == DORMANT_OFF, self._turn_on_allowed) == GATE_SKIP:
+            self.arrival_skipped = True  # left alone: no plan, no call, no latch. It plans as normal once somebody turns the thermostat on
             return
-        if self._driver_blocked(paused=True, starting=True) is not None:
+        self.arrival_plan = plan
+        if decision != ACT_START or plan is None:
+            return
+        blocked = self._driver_blocked(
+            paused=True, starting=True, turn_on=self._turn_on_allowed, window_wins=self._window_ends_arrival
+        )
+        if blocked is not None:
             return
         await self._start_arrival(now, arrival, plan)
 
@@ -271,6 +305,12 @@ class ArrivalMixin(HoldMixin):
             reason = "switched_off"
         elif (blocked := self._driver_blocked(paused=paused, starting=False, started_at=started, now=now)) is not None:
             reason = blocked
+        elif window_ends_warmup(self._window_ends_arrival, self.snapshot.window_open, self._put_back_waits()):
+            # Owner ruling 2026-12-07: with the option on an open window ends the warm-up. Put back as found while the house
+            # is paused (as every other end of a latch); a VTherm that is away never gets here (D66). `done_for` keeps it
+            # from starting again for this arrival: only a new expect_arrival call plans it afresh, and `overridden` stays
+            # a person's alone.
+            reason, put_back = latch.get("ending") or "window", paused
         elif paused:
             ending = latch.get("ending")  # a put-back that is waiting for the VTherm: keeps the reason it began with
             if arrival is None or not targeted:
@@ -291,7 +331,7 @@ class ArrivalMixin(HoldMixin):
         if put_back and self._put_back_waits():
             self._defer_put_back(latch, reason, "arrival")
             return
-        await self._end_arrival(now, reason, put_back=put_back, fire=put_back and (reason == "expired" or "ending" in latch))
+        await self._end_arrival(now, reason, put_back=put_back, fire=put_back and (reason in ("expired", "window") or "ending" in latch))
 
     async def _end_arrival(self, now: datetime, reason: str, *, put_back: bool, fire: bool) -> None:
         """End the latch. `put_back` writes the recorded preset back; `fire` announces it (expiry and cancel while paused)."""
@@ -466,14 +506,20 @@ class ArrivalMixin(HoldMixin):
         """A person took the room over while an arrival or a hold had it: they win and the instruction is over.
 
         Outside a pause any change stands Hearth down, which ends a latch on the next evaluation anyway. In a paused
-        house only a person counts: an automation tidying a room the pause left alone is not taking over.
+        house only a person counts: an automation tidying a room the pause left alone is not taking over. A hold that has
+        not started yet (waiting for its warm-by time, a window or an off thermostat) is ended by a person's change and by
+        nothing else (owner ruling 2026-12-07, `core.hold.change_ends_hold`): their setting and stand-down stand, instead
+        of the hold writing its preset over them when it starts.
         """
-        if not self.driving:
+        hold = self.hold_state
+        human = origin == "human"
+        if hold is None and not self.driving:
             return
-        if origin != "human" and self.dormant:
-            return
-        self._drop_arrival_latch(now, "override")
-        self._drop_hold(now, "override")
+        if self.driving and not (human or not self.dormant):
+            return  # in a paused house only a person counts; a waiting hold is never ended by anything else
+        self._drop_arrival_latch(now, "override")  # nothing to do without a latch
+        if hold is not None and change_ends_hold(self.hold_started, human, self.dormant):
+            self._drop_hold(now, "override")
 
 
 def _dt(value: str | None) -> datetime | None:

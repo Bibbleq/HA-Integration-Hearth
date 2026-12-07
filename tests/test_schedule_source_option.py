@@ -12,6 +12,8 @@ from homeassistant.setup import async_setup_component
 from custom_components.hearth.const import (
     CONF_AFFECTED_PRESETS,
     CONF_ARRIVAL_HOLD_MIN,
+    CONF_ARRIVAL_TURN_ON,
+    CONF_ARRIVAL_WINDOW_ENDS,
     CONF_BAND_MAX,
     CONF_BAND_MIN,
     CONF_BASE_TEMP,
@@ -79,6 +81,8 @@ def form_values(**extra) -> dict:
         CONF_SKIP_END_TIME: "16:00:00",
         CONF_BEDTIME_DECISION_TIME: "21:45:00",
         CONF_ARRIVAL_HOLD_MIN: 45.0,
+        CONF_ARRIVAL_TURN_ON: True,  # both new options are saved away from their defaults, so a form that dropped one would show
+        CONF_ARRIVAL_WINDOW_ENDS: True,
         **extra,
     }
 
@@ -261,3 +265,47 @@ async def test_saving_without_the_stay_warm_time_keeps_the_current_one(hass: Hom
     assert entry.options[CONF_ARRIVAL_HOLD_MIN] == 45.0
     fresh = make_entry(options={CONF_SCHEDULE: SCHEDULE})
     assert fresh.options.get(CONF_ARRIVAL_HOLD_MIN) is None  # an untouched room reads the default (60) until it is saved
+
+
+# ---------------------------------------------------------------- the two arrival options (owner rulings 2026-12-07)
+
+
+async def test_the_form_defaults_both_arrival_options_to_off(hass: HomeAssistant, env) -> None:
+    entry = make_entry()
+    await setup_room(hass, entry)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    for conf in (CONF_ARRIVAL_TURN_ON, CONF_ARRIVAL_WINDOW_ENDS):
+        key = next(k for k in result["data_schema"].schema if str(k) == conf)
+        assert key.default() is False
+        assert hass.data[DOMAIN]["rooms"][entry.entry_id].option(conf) is False  # an untouched room reads the same default
+
+
+async def test_saving_without_the_arrival_options_keeps_the_current_ones(hass: HomeAssistant, env) -> None:
+    entry = make_entry(options={CONF_ARRIVAL_TURN_ON: True, CONF_ARRIVAL_WINDOW_ENDS: True, CONF_SCHEDULE: SCHEDULE})
+    await setup_room(hass, entry)
+    await save_options(hass, entry, {CONF_WARM_BY_PRESETS: ["comfort"], CONF_BASE_TEMP: 20.5, CONF_BAND_MIN: 18.0, CONF_BAND_MAX: 22.0, CONF_AFFECTED_PRESETS: ["comfort"]})
+    assert entry.options[CONF_ARRIVAL_TURN_ON] is True and entry.options[CONF_ARRIVAL_WINDOW_ENDS] is True
+
+
+async def test_the_arrival_options_can_be_switched_on_and_off_from_the_form(hass: HomeAssistant, env) -> None:
+    entry = make_entry(options={CONF_SCHEDULE: SCHEDULE})
+    await setup_room(hass, entry)
+    await save_options(hass, entry, form_values())  # both on
+    assert entry.options[CONF_ARRIVAL_TURN_ON] is True and entry.options[CONF_ARRIVAL_WINDOW_ENDS] is True
+    await save_options(hass, entry, form_values(**{CONF_ARRIVAL_TURN_ON: False, CONF_ARRIVAL_WINDOW_ENDS: False}))
+    assert entry.options[CONF_ARRIVAL_TURN_ON] is False and entry.options[CONF_ARRIVAL_WINDOW_ENDS] is False
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.option(CONF_ARRIVAL_TURN_ON) is False
+
+
+async def test_the_strings_carry_both_arrival_options() -> None:
+    import json
+    import pathlib
+
+    base = pathlib.Path(__file__).parent.parent / "custom_components" / "hearth"
+    for name in ("strings.json", "translations/en.json"):
+        init = json.loads((base / name).read_text(encoding="utf-8"))["options"]["step"]["init"]
+        for key in (CONF_ARRIVAL_TURN_ON, CONF_ARRIVAL_WINDOW_ENDS):
+            assert init["data"][key] and init["data_description"][key]
+        assert init["data"][CONF_ARRIVAL_TURN_ON] == "Arrival turns the thermostat on if it is off"
+        assert init["data"][CONF_ARRIVAL_WINDOW_ENDS] == "An open window ends an arrival warm-up"

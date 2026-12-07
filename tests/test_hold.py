@@ -16,9 +16,9 @@ from custom_components.hearth.const import DOMAIN
 from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 
 from .conftest import VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room
-from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same, temps  # noqa: F401  (temps is a fixture)
+from .test_arrival import DORMANT, LIVE, NEXT, TURN_ON, paused_room, presets, same, temps  # noqa: F401  (temps is a fixture)
 from .test_forecast_skip import install_weather, local, refresh_forecast
-from .test_pause_and_origin import PAUSED, human, toggle
+from .test_pause_and_origin import PAUSED, automation, human, toggle
 from .test_profiles import live_room as scheduler_room
 from .test_profiles import preset_calls
 from .test_schedule import opts, tick
@@ -309,7 +309,7 @@ async def test_a_restart_mid_hold_carries_on(hass: HomeAssistant, hass_storage, 
 
 
 async def test_every_hold_write_carries_the_parent_context(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
-    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), state="off")
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), state="off", entry_options=TURN_ON)
     events = async_capture_events(hass, EVENT_CALL_SERVICE)
     await hold(hass, preset="comfort", minutes=60)
     own = [e for e in events if e.data["domain"] == "climate"]
@@ -536,3 +536,119 @@ async def test_an_eco_hold_during_a_skip_is_not_overwritten_when_the_skip_would_
     await hass.async_block_till_done()
     await tick(hass, freezer, local(today, 17, 1))  # the 17:00 block that would have ended the skip
     assert presets(services) == [] and room.hold_started
+
+
+# ---------------------------------------------------------------- owner ruling 2026-12-07: a hold and an off thermostat
+
+
+async def test_by_default_a_hold_does_not_turn_an_off_thermostat_on_it_waits_for_somebody_to(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), state="off")
+    await hold(hass, preset="comfort", minutes=120)
+    assert not hvac and presets(services) == [] and room.hold_state is not None and not room.hold_started
+    set_vtherm(hass, "heat", preset="eco", current=18.0, target=15.0, outdoor=5.0)  # somebody turns it on
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort"] and room.hold_started and not hvac
+
+
+async def test_with_the_arrival_option_on_a_hold_turns_an_off_thermostat_on(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), state="off", entry_options=TURN_ON)
+    await hold(hass, preset="comfort", minutes=120)
+    assert [c.data["hvac_mode"] for c in hvac] == ["heat"] and presets(services) == ["comfort"] and room.hold_started
+
+
+# ---------------------------------------------------------------- owner ruling 2026-12-07: a person's change cancels a waiting hold
+
+
+async def _waiting_hold(hass, hass_storage, services, freezer, *, paused: bool, settings=None):
+    """A hold with warm_by eight hours ahead, so it is certain not to have started; `paused` is the house."""
+    if paused:
+        today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0), settings=settings)
+    else:
+        today, room = await live_room(hass, hass_storage, services, freezer, at=(12, 0), settings=settings)
+    await hold(hass, preset="boost", warm_by=local(today, 20, 0), minutes=60)  # boost: no block of the schedule sets it
+    assert room.hold_state is not None and not room.hold_started
+    services["set_preset"].clear()
+    return today, room
+
+
+@pytest.mark.parametrize("paused", [True, False])
+async def test_a_persons_change_ends_a_waiting_hold_and_their_setting_stands(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer, paused: bool
+) -> None:
+    today, room = await _waiting_hold(hass, hass_storage, services, freezer, paused=paused, settings={"learning": True})
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    freezer.move_to(local(today, 12, 30))
+    human(hass, preset="comfort", current=18.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_state is None and [e.data["why"] for e in ended] == ["override"]
+    assert ended[0].data["room"] == "Living Room"
+    if not paused:
+        assert room.standdown_active  # theirs stands: nothing is left to clear it when the hold would have started
+    await tick(hass, freezer, local(today, 16, 30))
+    assert presets(services) == []
+    await tick(hass, freezer, local(today, 19, 0))  # where the hold would have started, and a good deal after
+    await tick(hass, freezer, local(today, 20, 5))
+    assert "boost" not in presets(services), "the hold wrote its preset over the person's setting"
+
+
+@pytest.mark.parametrize("paused", [True, False])
+async def test_an_automations_change_does_not_cancel_a_waiting_hold(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer, paused: bool
+) -> None:
+    today, room = await _waiting_hold(hass, hass_storage, services, freezer, paused=paused, settings={"learning": True})
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    freezer.move_to(local(today, 12, 30))
+    automation(hass, preset="comfort", current=18.0, target=20.5, outdoor=5.0)  # no user on the context
+    await hass.async_block_till_done()
+    assert room.hold_state is not None and ended == []
+    await tick(hass, freezer, local(today, 20, 5))
+    assert presets(services)[-1] == "boost" and room.hold_started  # the hold still starts, as asked
+
+
+async def test_a_hold_called_after_a_persons_change_is_a_fresh_instruction(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await _waiting_hold(hass, hass_storage, services, freezer, paused=True)
+    freezer.move_to(local(today, 12, 30))
+    human(hass, preset="comfort", current=18.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_state is None
+    await hold(hass, preset="boost", minutes=60)
+    assert room.hold_started and presets(services) == ["boost"]
+
+
+async def test_a_persons_change_cancels_a_waiting_hold_across_a_restart(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await _waiting_hold(hass, hass_storage, services, freezer, paused=True)
+    entry = room.entry
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.hold_state is not None and not room.hold_started  # persisted, still waiting
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    # an automation's change after the restart leaves it alone ...
+    freezer.move_to(local(today, 12, 20))
+    automation(hass, preset="eco", current=18.0, target=15.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_state is not None and ended == []
+    # ... a person's ends it
+    freezer.move_to(local(today, 12, 40))
+    human(hass, preset="comfort", current=18.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_state is None and [e.data["why"] for e in ended] == ["override"]
+    await tick(hass, freezer, local(today, 20, 5))
+    assert "boost" not in presets(services)
+
+
+async def test_a_persons_change_still_ends_a_started_hold_and_an_automations_change_in_a_paused_house_does_not(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """D79 as it was: unchanged for a hold that has started."""
+    today, room = await _started_hold(hass, hass_storage, services, freezer)
+    freezer.move_to(local(today, 12, 20))
+    automation(hass, preset="boost", current=18.5, target=22.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_started
+    freezer.move_to(local(today, 12, 30))
+    human(hass, preset="eco", current=18.5, target=15.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.hold_state is None

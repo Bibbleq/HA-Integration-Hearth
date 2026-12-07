@@ -91,7 +91,9 @@ class HoldMixin:
         if not self.global_active or self.observing:
             return  # Hearth is not in charge of the room: the hold waits and still ends at its own time
         began = _dt(hold.get("started_at"))
-        blocked = self._driver_blocked(paused=paused, starting=not started, started_at=began, now=now, window_wins=True)
+        blocked = self._driver_blocked(
+            paused=paused, starting=not started, started_at=began, now=now, window_wins=True, turn_on=self._turn_on_allowed
+        )
         if started:
             if not paused and self.standdown_active and self.standdown.cause != STANDDOWN_TIMED_PRESET:
                 self._drop_hold(now, "override")  # somebody (or an automation) changed the room: it is theirs

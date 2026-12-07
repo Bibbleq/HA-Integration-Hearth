@@ -25,6 +25,10 @@ ACT_WAIT = "wait"  # a plan exists, its start is still ahead
 ACT_START = "start"  # begin the warm-up now
 ACT_HOLD = "hold"  # already started: keep going, whatever the ETA does now
 
+# What `off_thermostat_gate` says about a room whose plan is ready to act
+GATE_GO = "go"  # carry on: plan, wait or start as normal
+GATE_SKIP = "skip"  # the thermostat is off and the room's option does not allow turning it on: leave the room out
+
 
 @dataclass(frozen=True)
 class ArrivalRequest:
@@ -136,6 +140,27 @@ def decide_arrival(plan: ArrivalPlan | None, latched: bool, now: datetime, expir
     if plan is None or now >= expires:
         return ACT_NONE
     return ACT_START if now >= plan.start else ACT_WAIT
+
+
+def off_thermostat_gate(decision: str, thermostat_off: bool, turn_on: bool) -> str:
+    """Owner ruling 2026-12-07 (D70): an arrival turns an off thermostat on only if the room's option says so.
+
+    `decision` is what `decide_arrival` said. A room with nothing to do (ACT_NONE) or already started (ACT_HOLD) is not
+    "skipped": only a room that would have waited for, or started, a warm-up is. Once somebody turns the thermostat on the
+    gate opens by itself, because the caller asks again on every evaluation.
+    """
+    if decision in (ACT_WAIT, ACT_START) and thermostat_off and not turn_on:
+        return GATE_SKIP
+    return GATE_GO
+
+
+def window_ends_warmup(option_on: bool, window_open: bool, vtherm_away: bool) -> bool:
+    """Owner ruling 2026-12-07 (D71): with the room's option on, an open window ends a started warm-up.
+
+    `vtherm_away` is a thermostat that is unavailable or not ready (D66): that is a transient dormancy and never ends it,
+    in either setting, so it wins over a window reading that may just be stale.
+    """
+    return option_on and window_open and not vtherm_away
 
 
 def resolve_eta(

@@ -57,3 +57,16 @@ def blocks_skipped(schedule: Schedule, tzinfo, start: datetime, until: datetime)
 def block_after_hold(schedule: Schedule, tzinfo, until: datetime) -> BlockInstance | None:
     """The block the room goes to when the hold ends: whatever is current then."""
     return schedule.current(until, tzinfo)
+
+
+def change_ends_hold(started: bool, human: bool, dormant: bool) -> bool:
+    """Does a change nobody asked Hearth for end the room's hold? (D79, owner ruling 2026-12-07.)
+
+    A person's change always ends it, started or not: their setting stands, and a hold still waiting for its start does
+    not write its preset over it later. An automation's change ends a started hold when the room is not dormant (outside
+    a pause any change stands Hearth down), and never ends one that is still waiting: it is the automation's call to
+    clear a hold it made. `dormant` is the room's own dormancy, so in a paused house only a person counts (D71).
+    """
+    if human:
+        return True
+    return started and not dormant

@@ -20,6 +20,8 @@ from .const import (
     AFFECTABLE_PRESETS,
     CONF_AFFECTED_PRESETS,
     CONF_ARRIVAL_HOLD_MIN,
+    CONF_ARRIVAL_TURN_ON,
+    CONF_ARRIVAL_WINDOW_ENDS,
     CONF_BAND_MAX,
     CONF_BAND_MIN,
     CONF_BASE_TEMP,
@@ -98,6 +100,8 @@ def _tier2_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Required(CONF_ARRIVAL_HOLD_MIN, default=get(CONF_ARRIVAL_HOLD_MIN)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=0, max=480, step=5, unit_of_measurement="min", mode=selector.NumberSelectorMode.BOX)
             ),
+            vol.Required(CONF_ARRIVAL_TURN_ON, default=bool(get(CONF_ARRIVAL_TURN_ON))): selector.BooleanSelector(),
+            vol.Required(CONF_ARRIVAL_WINDOW_ENDS, default=bool(get(CONF_ARRIVAL_WINDOW_ENDS))): selector.BooleanSelector(),
             vol.Required(CONF_BASE_TEMP, default=get(CONF_BASE_TEMP)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=10, max=30, step=0.5, unit_of_measurement="°C", mode=selector.NumberSelectorMode.BOX)
             ),
