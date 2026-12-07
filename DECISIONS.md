@@ -895,6 +895,16 @@ means `climate.set_hvac_mode heat` first if the thermostat is off (a paused hous
 started), then the preset, both through `hearth_call.async_call_service` (D74). Rooms start at different times because
 each has its own lead.
 
+**Owner ruling 2026-12-07: turning an off thermostat on is a per-room option, default off.** The sentence above is now
+true only with the room option `arrival_turn_on` (default false, "Arrival turns the thermostat on if it is off") on. With
+it off, an expected arrival skips a room whose thermostat `hvac_mode` is off: no `climate.set_hvac_mode`, no preset, no
+latch, and the room is listed under `rooms_skipped` on `binary_sensor.hearth_arrival_expected` (D73) in place of
+`rooms_waiting`. The decision is `core.arrival.off_thermostat_gate`; only a room that would have waited or started is
+"skipped", so a room with nothing planned is not. Nothing is remembered: if somebody turns the thermostat on while the
+arrival is live, the next evaluation plans the room as normal. `hearth.hold` (D79) follows the same option, since it
+shared the code that turned the thermostat on: in a paused house a hold on an off thermostat waits, and starts when
+somebody turns it on (with the option on it turns it on, as before).
+
 A second `expect_arrival` replaces the first, so an ETA sensor can keep calling as its estimate moves; `cancel_arrival`
 ends it. `arrival_hold_min` (Tier 2, default 60, per room, on the options form) is how long a started room stays warm
 after the latest ETA with nobody home. `hold_minutes` on the call overrides it for that call. An arrival can be told
@@ -929,6 +939,18 @@ Hearth left it) and `hearth_arrival_expired` fires once, with that reason. The m
 state carries on, and the house-wide "nobody started" event waits for the rooms that are still to be put back. An ETA that
 moves later in the meantime cancels the put-back and the latch carries on. A hold does the same (D79).
 
+**Owner ruling 2026-12-07: a window ending the warm-up is a per-room option, default off.** The room option
+`arrival_window_ends` ("An open window ends an arrival warm-up", default false) keeps D57 as built: with it off a window
+opening never ends a latch, and the warm-up carries on when the window closes. With it on, a window-open reading ends that
+room's latch (`core.arrival.window_ends_warmup`): while the house is paused the room is put back as found under the same
+rules as an expiry and `hearth_arrival_expired` fires with `reason: window`; once the pause has ended the latch simply ends
+and the schedule takes the room, as for any other end. The room is marked done for that request (`done_for`), so it does not
+restart when the window closes; only a new `hearth.expect_arrival` call, which is a new request, plans it afresh. This is
+not the `overridden` flag, which stays a person's change alone. With the option on, a window that is already open at the
+start time makes the room wait rather than start and end at once (the reading chosen; the ruling names only a started
+latch). In both settings a VTherm that is unavailable or not ready (D66) never ends a latch, and its window reading is
+ignored while it is.
+
 The global kill switch, a room's schedule or preheat switch turned off, observe on, a person's change, or any dormancy
 other than `paused` ends the latch without restoring. A person's change holds for as long as that arrival is live: an
 ETA sensor that calls `expect_arrival` again (a new request, same arrival) does not start the room over their change.
@@ -949,7 +971,8 @@ as every change under a pause is.
 ## D73. Arrival state is visible on a house sensor and on each room
 
 `binary_sensor.hearth_arrival_expected` (owner entry only): on while an arrival is live; attributes `eta`, `source`,
-`expires`, `rooms_started`, `rooms_waiting` (each with its start time). `sensor.hearth_<room>_next_block` gains
+`expires`, `rooms_started`, `rooms_waiting` (each with its start time) and `rooms_skipped` (rooms left alone because
+their thermostat is off and `arrival_turn_on` is off, D70). `sensor.hearth_<room>_next_block` gains
 `arrival_eta`, `arrival_start`, `arrival_latched` and reads "arrival preheat since HH:MM" while latched. The dormant
 binary sensor keeps reason `paused` and gains `arrival_preheat: true`. All times are UTC ISO strings, as every Hearth
 attribute.
@@ -976,6 +999,17 @@ preheat would use for that preset); without it, at once. `hearth.clear_hold` end
 - An open window, safety or central frost make a hold wait, and it still ends at its own time. A person's change (or an
   automation's change on a room that is not paused) during a started hold ends it as an override (`why: override`)
   and is learnt as a normal override.
+- **Owner ruling 2026-12-07: a person's change also ends a hold that is still waiting.** A hold that has not started
+  (waiting for its `warm_by` start, a window, or an off thermostat) used to ignore a change made meanwhile, and at its
+  start wrote its preset over the person's setting and cleared their stand-down. Now a change classified as a person's by
+  D47 (user-attributed; not an automation's, not Hearth's own write, not the Scheduler's) ends it with
+  `hearth_hold_ended` reason `override`, in a paused house or a home one, and the hold record is persisted so this holds
+  across a restart during the wait. An automation's change never ends a waiting hold. A `hearth.hold` call afterwards is a
+  fresh instruction. The rule is `core.hold.change_ends_hold`. A person's boost (`hearth.boost` or VTherm's timed preset)
+  does not go through this path, and does not end a started hold either.
+- **Owner ruling 2026-12-07: a hold turns an off thermostat on only if the room's `arrival_turn_on` option is on (D70).**
+  In a paused house a hold on an off thermostat waits, with nothing written, and starts when somebody turns the thermostat
+  on; with the option on it turns it on first, as it always did.
 - One hold per room. A new call replaces the old one (`why: replaced`); if the old one had started in a paused house the
   new one carries its restore record (and the preset the room is still on), so the room still goes back to what it was
   before any hold, even if the new one is still waiting for its start when it is cleared or runs out, or is itself
@@ -1025,10 +1059,22 @@ handed back. A room on the `explicit` schedule source has no Scheduler schedules
 the select says so in the diagnostics. A room with only a stored schedule and a profile follows the profile's schedules
 while it is on and its stored schedule again after `Normal`.
 
-**Hand-back.** On unload, removal or the global switch going off, the room's own schedules are handed back on exactly as
-before (D31 to D37, D75). A schedule that belongs only to a profile is handed back **only if Hearth found it on** when it
-took it over; it is normally off, and switching it on beside the room's own would start two schedules. The list of those
-is kept in the room's store, so a restart between the take-over and the hand-back does not lose it.
+**Hand-back.** On unload, removal, the global switch going off, the room's schedule switch going off or observe going
+on, the room's own schedules are handed back on exactly as before (D31 to D37, D75) while `Normal` is selected. A schedule
+that belongs only to a profile is handed back **only if Hearth found it on** when it took it over; it is normally off, and
+switching it on beside the room's own would start two schedules. The list of those is kept in the room's store, so a
+restart between the take-over and the hand-back does not lose it.
+
+**Owner ruling 2026-12-07: with a profile selected, Hearth hands back whatever the room was running.** The selected
+profile's schedules are switched on and the room's own stay off (`core.profile.handback_ids`); taking the room back
+switches them off again as before. The "found on" rule does not apply to the selected profile (its schedules are normally
+off, and are what the room was running), but "safe to switch" does: only a schedule Hearth actually holds off is handed
+back, so one it never switched off because it also drives another climate entity is left alone. So that the schedule Hearth
+itself switched on is not read as "found on" when it takes the room back, and later handed back beside the room's own under
+`Normal`, the handed-back ones are remembered (`profile.handed` in the room's store) and ignored by the found-on check at the
+next take-over. Removing a room hands back the selected profile's schedules too (read from the room's store, as the room is
+gone by then), leaving out any that also drive another climate entity: the unload before it knew whether Hearth held those
+off. The night temperature is not carried over by a hand-back; eco goes back under the rule below.
 
 **Switching.** Selecting a profile, or `Normal`, clears the stand-down and the applied-block memory, so the current block
 of the new schedule is applied in the same evaluation (compare D46); preheat for the next warm-by block runs as normal. A
@@ -1045,8 +1091,15 @@ says the value goes back then (a profile still on writes nothing to a paused roo
 active when the value changes or goes back, it is ended first (so it does not put a stale value back); eco is judged
 as it was before the setback raised it, so a setback that is active as the profile ends neither hides the record nor
 leaves the profile's value as the new normal; the setback's own bedtime decision then works from the profile's value,
-as the spec asks. Unloading the room does not restore eco: the record is
-kept and the selection persists, so a reload carries on. The clamp is the room's comfort band maximum; a value above it
+as the spec asks. **Owner ruling 2026-12-07 (this replaces "unloading the room does not restore eco"):** when a room's
+config entry is **disabled or removed** while a night temperature is in force, eco is put back under the same rule (only if
+it still equals what Hearth wrote, the setback ended first), whatever the room's dormancy; an ordinary reload (an options or
+subentry change, Home Assistant restarting or stopping) does not restore, and the profile and its record survive it, as
+before. Home Assistant sets `entry.disabled_by` before it unloads a disabled entry, so `async_unload_entry` restores
+when `disabled_by` is set; a removal unloads like a reload and is only visible afterwards, when Home Assistant has deleted
+the entry and calls `async_remove_entry`, so the restore for a removal is made there, by a short-lived room built from the
+saved store. If the eco number is unavailable at that moment nothing is written (a blind write could clobber a value
+Hearth cannot see) and the record is kept in the store, so it goes back the next time the room loads. The clamp is the room's comfort band maximum; a value above it
 (the band was lowered after the profile was saved) is refused, logged once and tried again on the next reload.
 
 **Learning.** With a profile on whose "learn from manual changes" is off, a manual change or boost still stands Hearth
