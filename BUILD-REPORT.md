@@ -161,6 +161,8 @@ real Versatile Thermostat or a real weather integration:
       schedule's own block: `request_reapply` now also asks the driver (`mech_hold._reassert_driven_preset`). A person's
       change still ends the hold or latch and is not fought (D47). Tests: `FakeScheduler.fire_on_enable` plays the real
       Scheduler firing its slot when switched on.
+    - A re-sent ETA no longer starts the arrival preheat again over a person's change: the room remembers the override for
+      as long as the arrival is live (`mech_arrival._drop_arrival_latch`, `_evaluate_arrival`; D71).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

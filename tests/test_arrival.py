@@ -461,6 +461,43 @@ async def test_a_persons_change_ends_the_latch_and_stands_down(hass: HomeAssista
     assert presets(services) == ["comfort"]  # a person had it: nothing is put back
 
 
+async def test_a_resent_eta_does_not_start_a_room_over_a_persons_change(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    """An ETA sensor keeps calling `expect_arrival` as its estimate moves. A person who has turned a started room down has the
+    room for as long as the arrival is live: the new call (a new `set_at`) must not run the preheat again over them."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, settings={"learning": True})
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    freezer.move_to(local(today, 19, 30))
+    human(hass, preset="eco", current=19.0, target=15.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.arrival_latch is None and room.standdown_active
+    freezer.move_to(local(today, 19, 35))
+    await expect(hass, eta_minutes=90)  # the estimate moved: the same arrival, a new call
+    await tick(hass, freezer, local(today, 19, 40))
+    assert room.arrival_latch is None and presets(services) == ["comfort"], "Hearth wrote comfort over the person's eco"
+    await tick(hass, freezer, local(today, 21, 10))  # the ETA (21:05) has come and gone, still nobody home: the room is theirs, nothing is put back
+    assert presets(services) == ["comfort"]
+
+
+async def test_a_persons_change_only_counts_against_the_arrival_it_was_made_during(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, settings={"learning": True})
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    human(hass, preset="eco", current=19.0, target=15.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.arrival_latch is None
+    await cancel(hass)  # that arrival is over
+    freezer.move_to(local(today, 19, 45))
+    await expect(hass, eta_minutes=60)  # a new one: the room starts for it again
+    assert presets(services) == ["comfort", "comfort"] and room.arrival_latch is not None
+
+
 async def test_the_kill_switch_ends_the_latch(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
     today, room = await paused_room(hass, hass_storage, services, freezer)
     await expect(hass, eta_minutes=360)
