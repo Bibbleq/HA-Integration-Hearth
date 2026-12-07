@@ -67,6 +67,7 @@ Then *Settings > Devices & services > Add integration > Hearth*. One Hearth room
 | `switch.hearth_<room>_preheat` | off | Phase 3: warm-by blocks start early (needs schedule on) |
 | `switch.hearth_<room>_override_learning` | off | Phase 4: record overrides in the ledger |
 | `switch.hearth_<room>_apply_learned_corrections` | off | Phase 4: apply bounded corrections from the ledger |
+| `select.hearth_<room>_profile` | Normal | Room profile (D78): `Normal` or one of the room's profiles. See [Room profiles](#room-profiles) |
 | `number.hearth_<room>_adaptive_slope` | 0.15 | C of comfort added per C the running mean is below 10 C (taken off per C above it, D65) |
 | `number.hearth_<room>_skip_threshold` | 18 C | Forecast high at or above which the morning heat is skipped |
 | `number.hearth_<room>_max_offset` | 1.5 C | Cap on the total adaptive offset |
@@ -433,6 +434,88 @@ unavailable source is only a diagnostic event and a log line.
 | `scheduler_unsupported_action` | A slot is not a preset change (or has a sunrise/sunset time). That schedule is unusable and the change is not applied |
 | `no_preset_entities` | The room is live (not observing) but its VTherm has no per-room preset temperature numbers, so Hearth leaves it alone. Untick "use central configuration" for preset temperatures in the VTherm; it then creates the numbers at 7 C, so set them before Hearth takes over |
 | `scheduler_source_enabled` | A source schedule is still on two minutes after Hearth took the room over or switched it off again, so two systems may be changing presets (Hearth's own `switch.turn_off` is not working). Turn it off, or hand the room back |
+
+## Room profiles
+
+A **room profile** is a named, temporary way of using a room outside its normal pattern: guests in the Office, a child
+home sick, a room being decorated (D78). Hearth holds the profiles; an automation decides when one is on. A profile has:
+
+| Field | Meaning |
+|---|---|
+| Name | Shown in the select, for example *Guests*. Not `Normal`; unique in the room |
+| Schedules | The Scheduler schedules (`switch.schedule_*`) the room follows while the profile is on, instead of its normal ones |
+| Night temperature | Optional. The eco preset temperature while the profile is on. Empty: the room's normal eco |
+| Learn from manual changes | Default off. A guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down |
+| Forecast skip | Default off. The profile's schedule is followed as written, first morning included |
+
+**Set up** in *Settings > Devices & services > Hearth*, on the room's entry: *Add profile*; edit or delete a profile from
+its own menu. Profiles are defined only there, never by an automation. They apply to rooms on the *Scheduler schedules*
+source.
+
+**Switched** by `select.hearth_<room>_profile`: `Normal` plus each profile's name. The choice survives a restart and a
+reload. Hearth runs no timers for it and nothing reverts it; set it back when the profile should end. Deleting the
+selected profile puts the room back on `Normal`; renaming it keeps it selected.
+
+**While a profile is on:**
+
+- The room follows the profile's schedules, and the current block of that schedule is applied at once. A room that is
+  paused or otherwise dormant applies it when it resumes.
+- Hearth keeps **every** schedule it knows for the room switched off: the normal ones and every profile's. Nothing is
+  handed back while Hearth drives the room. Unloading, deleting the room or turning `switch.hearth_active` off hands the
+  room's own schedules back on as always; a profile's schedule is only switched back on if Hearth found it on.
+- With a night temperature set, Hearth writes the eco preset number and puts the old value back when the profile ends,
+  only if the number still holds what Hearth wrote.
+- Manual changes still stand Hearth down, but are only learnt from if the profile says so. Warm-up runs always feed the
+  warming rate.
+- The checks for Scheduler schedules (two schedules claiming a day, an action that is not a preset change, a schedule that
+  also drives other rooms) run for every profile and raise *Repairs* when the profile is saved:
+  `profile_day_conflict`, `profile_unsupported_action`, `profile_shared_source`.
+
+`sensor.hearth_<room>_next_block` shows `profile` and `profile_in_force`.
+
+**Worked example: Guests in the Office.** The Office has its weekday and weekend schedules. Add a Scheduler schedule
+`switch.schedule_office_guests` that covers every day (for example comfort 08:00 to 22:00), leave it switched off, then
+add a profile to the Office's Hearth entry:
+
+| Field | Value |
+|---|---|
+| Name | Guests |
+| Schedules | `switch.schedule_office_guests` |
+| Night temperature | 18 |
+| Learn from manual changes | off |
+| Forecast skip | off |
+
+A calendar automation sets the profile when an event named *Guests - Office* starts and clears it when the event ends:
+
+```yaml
+automation:
+  - alias: Office guests profile
+    mode: queued
+    triggers:
+      - trigger: calendar
+        entity_id: calendar.house_exceptions
+        event: start
+        offset: "0:00:00"
+      - trigger: calendar
+        entity_id: calendar.house_exceptions
+        event: end
+        offset: "0:00:00"
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.calendar_event.summary == 'Guests - Office' }}"
+    actions:
+      - action: select.select_option
+        target:
+          entity_id: select.hearth_office_profile
+        data:
+          option: "{{ 'Guests' if trigger.event == 'start' else 'Normal' }}"
+```
+
+While *Guests* is selected the Office follows the guests schedule with eco at 18 C, a guest's changes to the dial stand
+Hearth down but are not learnt from, and the weekday and weekend schedules stay off. Selecting *Normal* puts the weekday
+and weekend blocks back, applies the current one and restores eco if nobody has changed it. To have the room warm on
+arrival, start the calendar event earlier: Hearth applies the profile when the select changes and has no lead time of its
+own for it.
 
 ## Hearth's own writes
 

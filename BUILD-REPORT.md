@@ -116,6 +116,23 @@ real Versatile Thermostat or a real weather integration:
     3. Open the room options: *Schedule source* is *Scheduler schedules* for every existing room, and saving the form
        unchanged changes no option.
 
+  - Room profiles (D78): one config subentry per profile on the room's entry (name, Scheduler schedules, optional night
+    temperature, learn from manual changes and forecast skip, both off by default), switched by
+    `select.hearth_<room>_profile`. The room follows the selected profile's schedules (`source_ids`), keeps every
+    schedule it knows switched off, hands a profile-only schedule back on only if it found it on, writes the night
+    temperature to eco and restores it only if unchanged (D61), and learns and skips only if the profile says so. The
+    three Scheduler checks run for every profile and raise repairs (`profile_day_conflict`, `profile_shared_source`,
+    `profile_unsupported_action`). New: `mech_profile.py`, `core/profile.py`, `select.py`.
+  - Verify on the live system (profiles):
+    1. On the Office entry add a *Guests* profile (`switch.schedule_office_guests`, night temperature 18, learning off).
+       The form saves and the room reloads once; `select.hearth_office_profile` offers *Normal* and *Guests*.
+    2. With the room live, `switch.schedule_office_guests` is off after the reload (Hearth keeps it off). Select *Guests*:
+       the Office applies the guests schedule's current block, eco becomes 18, and the weekday and weekend schedules are
+       still off. Select *Normal*: eco returns to its old value and the normal block is applied.
+    3. Turn a schedule on by hand while Hearth drives the room: it is switched off again within seconds.
+    4. Restart Home Assistant with *Guests* selected: the select still reads *Guests* and the room follows its schedule.
+    5. Unload the Hearth entry: the weekday and weekend schedules come back on and the guests schedule stays off.
+
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and
