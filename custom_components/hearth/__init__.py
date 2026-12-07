@@ -29,7 +29,7 @@ from .const import (
 from .core.arrival import ArrivalRequest
 from .forecast import ForecastManager
 from .mech_source import async_remove_source_entry
-from .room import HearthRoom
+from .room import HearthRoom, async_restore_night_on_removal
 from .services import async_setup_services, async_unload_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -276,7 +276,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if ok:
         room: HearthRoom | None = hass.data[DOMAIN]["rooms"].pop(entry.entry_id, None)
         if room is not None:
-            await room.async_unload()
+            # A disabled entry has `disabled_by` set before it is unloaded; a reload, an options or subentry change and a
+            # Home Assistant stop do not. A removal is not visible here at all: it unloads like a reload, and
+            # `async_remove_entry` below, which Home Assistant calls after the entry is deleted, does its part.
+            await room.async_unload(restore_night=entry.disabled_by is not None)
         global_state: GlobalState = hass.data[DOMAIN]["global"]
         if global_state.owner_entry_id == entry.entry_id:
             global_state.owner_entry_id = None
@@ -288,7 +291,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Room deleted: give the source Scheduler schedules back to Scheduler."""
+    """Room deleted: put the profile's night temperature back and give the Scheduler schedules back to Scheduler."""
+    await async_restore_night_on_removal(hass, entry)
     await async_remove_source_entry(hass, entry)
 
 

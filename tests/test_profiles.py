@@ -854,3 +854,129 @@ async def test_a_room_with_only_a_stored_schedule_follows_a_profile_and_comes_ba
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(GUESTS_ID).state == "on"  # found on, so given back on
+
+
+# ---------------------------------------------------------------- owner rulings 2026-12-07: the night temperature when a room goes away
+
+
+def eco_state(hass: HomeAssistant, value: str) -> None:
+    hass.states.async_set(ECO_NUMBER, value, {"min": 5, "max": 30, "step": 0.5})
+
+
+async def guests_night(hass, hass_storage, env, services, freezer, **kwargs):
+    """A live room on the Guests profile, whose night temperature (18, over a normal 15) is in force and showing on the eco number."""
+    room = await live_room(hass, hass_storage, env, freezer, **kwargs)
+    await pick(hass, "Guests")
+    eco_state(hass, "18.0")
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0] and room.prof["night"] == {"found": 15.0, "written": 18.0}
+    return room
+
+
+def stored_profile(hass_storage) -> dict:
+    return hass_storage[room_store_key()]["data"]["mechanisms"].get("profile", {})
+
+
+async def test_disabling_a_room_puts_the_night_temperature_back(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    await hass.config_entries.async_set_disabled_by(room.entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0, 15.0]
+    assert "night" not in stored_profile(hass_storage) and stored_profile(hass_storage)["selected"] == "guests"  # the choice itself stays
+
+
+async def test_removing_a_room_puts_the_night_temperature_back(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    await hass.config_entries.async_remove(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0, 15.0]
+    assert "night" not in stored_profile(hass_storage)
+
+
+async def test_a_reload_does_not_put_the_night_temperature_back_and_the_record_survives(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    entry = room.entry
+    await hass.config_entries.async_reload(entry.entry_id)  # what Home Assistant does for any reload
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0]
+    # an options change reloads through the entry's update listener
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "arrival_hold_min": 30})
+    await hass.async_block_till_done()
+    # and so does a change to a profile's subentry
+    subentry = entry.subentries["guests"]
+    hass.config_entries.async_update_subentry(entry, subentry, title="Visitors", data={**subentry.data, "name": "Visitors"})
+    await hass.async_block_till_done()
+    reloaded = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert eco_writes(services) == [18.0], "a reload put the eco temperature back and then wrote the profile's again"
+    assert reloaded.prof["night"] == {"found": 15.0, "written": 18.0} and reloaded.profile_option == "Visitors"
+
+
+async def test_home_assistant_stopping_does_not_put_the_night_temperature_back(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0] and room.prof["night"] == {"found": 15.0, "written": 18.0}
+
+
+async def test_a_night_temperature_somebody_changed_is_left_when_the_room_is_disabled_or_removed(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    eco_state(hass, "17.0")  # a person's own value
+    await hass.async_block_till_done()
+    await hass.config_entries.async_set_disabled_by(room.entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0] and "night" not in stored_profile(hass_storage)  # theirs stands, and the record is dropped
+
+
+async def test_with_the_eco_number_unavailable_nothing_is_written_and_the_record_is_kept(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """The safe choice: a blind write could clobber a value Hearth cannot see. The record stays in the room's store, so the
+    room puts the value back when it next loads, whether re-enabled or added again."""
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    entry = room.entry
+    eco_state(hass, "unavailable")
+    await hass.async_block_till_done()
+    await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0] and stored_profile(hass_storage)["night"] == {"found": 15.0, "written": 18.0}
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0] and stored_profile(hass_storage)["night"] == {"found": 15.0, "written": 18.0}
+
+
+async def test_the_setback_is_ended_first_when_a_room_with_a_night_temperature_is_disabled_or_removed(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    from homeassistant.config_entries import ConfigEntryDisabler
+
+    room = await guests_night(hass, hass_storage, env, services, freezer, settings={"setback": True})
+    room.setback.update({"active": True, "night_of": dt_util.now().date().isoformat(), "eco_base": 18.0, "eco_target": 19.0, "applied_at": None})
+    eco_state(hass, "19.0")  # the setback's raise over the profile's 18
+    await hass.async_block_till_done()
+    await hass.config_entries.async_set_disabled_by(room.entry.entry_id, ConfigEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0, 18.0, 15.0]  # setback gives back the profile's value, then the profile gives back the normal one
+
+
+async def test_a_paused_house_still_gets_the_night_temperature_back_when_a_room_is_removed(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    await toggle(hass, PAUSED, True)
+    await hass.config_entries.async_remove(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert eco_writes(services) == [18.0, 15.0]
