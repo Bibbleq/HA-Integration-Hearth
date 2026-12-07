@@ -3,6 +3,7 @@ through the pause ending, and goes back to what it found when nobody arrives."""
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 import pytest
@@ -52,6 +53,12 @@ async def cancel(hass: HomeAssistant) -> None:
 def hvac(hass: HomeAssistant, services):
     """climate.set_hvac_mode as well, recorded in the same list as the preset calls so order can be checked."""
     return async_mock_service(hass, "climate", "set_hvac_mode")
+
+
+@pytest.fixture
+def temps(hass: HomeAssistant, services):
+    """climate.set_temperature: what putting a manual setpoint back calls."""
+    return async_mock_service(hass, "climate", "set_temperature")
 
 
 async def paused_room(hass, hass_storage, services, freezer, *, at=(15, 0), settings=None, state="heat", comfort=20.5, **vtherm):
@@ -513,6 +520,69 @@ async def test_an_arrival_moved_later_while_the_vtherm_was_away_carries_on(hass:
     set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
     await hass.async_block_till_done()
     assert room.arrival_latch is not None and presets(services) == ["comfort"]
+
+
+# ---------------------------------------------------------------- putting back the target as well as the preset (D71)
+
+
+async def test_a_room_found_on_a_manual_temperature_gets_preset_none_and_the_target_back(
+    hass: HomeAssistant, hass_storage, services, hvac, temps, freezer
+) -> None:
+    """Found on preset none at 18.0 (a person's setpoint). Restoring only the preset would leave whatever target `none` last had."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, preset="none", target=18.0)
+    calls = async_capture_events(hass, EVENT_CALL_SERVICE)
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert room.arrival_latch["restore"]["preset"] == "none" and room.arrival_latch["restore"]["target"] == 18.0
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services) == ["comfort", "none"]
+    assert [(c.data["entity_id"], c.data["temperature"]) for c in temps] == [(VTHERM, 18.0)]
+    order = [e.data["service"] for e in calls if e.data["domain"] == "climate"]
+    assert order.index("set_preset_mode", order.index("set_preset_mode") + 1) < order.index("set_temperature")  # the preset first, then the setpoint
+    assert len(expired) == 1 and expired[0].data["restored"] is True
+    # the VTherm following those two calls is Hearth's own doing, not somebody changing the room
+    set_vtherm(hass, preset="none", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    set_vtherm(hass, preset="none", current=19.0, target=18.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.last_external_change is None and not room.standdown_active
+
+
+async def test_a_room_found_on_a_preset_gets_no_setpoint_written(hass: HomeAssistant, hass_storage, services, hvac, temps, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services) == ["comfort", "eco"] and temps == []  # eco brings its own target
+
+
+async def test_a_manual_temperature_is_not_put_back_over_somebody_who_changed_the_room(
+    hass: HomeAssistant, hass_storage, services, hvac, temps, freezer
+) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, preset="none", target=18.0)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="boost", current=19.0, target=22.0, outdoor=5.0)  # not what Hearth left (comfort)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services) == ["comfort"] and temps == []
+
+
+async def test_a_room_with_no_preset_attribute_is_logged_and_not_put_back(
+    hass: HomeAssistant, hass_storage, services, hvac, temps, freezer, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="custom_components.hearth.mech_arrival")
+    today, room = await paused_room(hass, hass_storage, services, freezer, preset=None, target=18.0)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert any("reports no preset" in r.message for r in caplog.records)
+    await tick(hass, freezer, local(today, 22, 1))
+    assert room.arrival_latch is None and temps == []
 
 
 async def test_switching_preheat_off_ends_the_latch_without_restoring(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
