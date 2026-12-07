@@ -211,24 +211,25 @@ async def test_a_dormant_room_applies_the_new_block_when_it_resumes(hass: HomeAs
 async def test_a_reload_with_a_profile_on_puts_the_profiles_block_back_after_the_scheduler_fires(
     hass: HomeAssistant, hass_storage, env, services, freezer
 ) -> None:
-    """Unload hands the normal schedules back on and the Scheduler fires its current slot (eco, D48). The room that takes over
-    holds the persisted applied block, so it used to write nothing and the guests stayed on the normal schedule's eco.
-    A subentry edit reloads the room, so this is easy to hit."""
+    """Unload hands the selected profile's schedule back on (owner ruling 2026-12-07; it used to be the normal schedules)
+    and the Scheduler fires its current slot (here a stale eco, D48). The room that takes over holds the persisted applied
+    block, so it used to write nothing and the guests stayed on the Scheduler's eco. A subentry edit reloads the room, so
+    this is easy to hit."""
     room = await live_room(hass, hass_storage, env, freezer)
     await pick(hass, "Guests")
     assert preset_calls(services)[-1] == "boost"
     set_vtherm(hass, preset="boost", current=18.0, target=22.0)
     await hass.async_block_till_done()
     services["set_preset"].clear()
-    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.0, target=15.0)
-    env.fire_on_enable(WEEKEND_ID, preset="eco", current=18.0, target=15.0)
+    env.fire_on_enable(GUESTS_ID, preset="eco", current=18.0, target=15.0)
     freezer.tick(60)
+    env.clear()
     await hass.config_entries.async_reload(room.entry.entry_id)
     await hass.async_block_till_done()
     room = hass.data[DOMAIN]["rooms"][room.entry.entry_id]
-    assert "turn_on" in {s for s, _ in env.calls}  # the hand-back really did switch the normal schedules on
+    assert env.calls_for("turn_on") == [GUESTS_ID]  # the hand-back really did switch the profile's schedule on, and nothing else
     assert room.profile_option == "Guests" and not room.standdown_active
-    assert preset_calls(services) == ["boost"], "the guest room was left on the normal schedule's eco"
+    assert preset_calls(services) == ["boost"], "the guest room was left on the Scheduler's eco"
     assert all(hass.states.get(e).state == "off" for e in ALL_IDS)
 
 
@@ -980,3 +981,121 @@ async def test_a_paused_house_still_gets_the_night_temperature_back_when_a_room_
     await hass.config_entries.async_remove(room.entry.entry_id)
     await hass.async_block_till_done()
     assert eco_writes(services) == [18.0, 15.0]
+
+
+# ---------------------------------------------------------------- owner ruling 2026-12-07: hand back what the room was running
+
+
+async def test_unload_hands_back_the_selected_profiles_schedule_and_leaves_the_normal_ones_off(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    env.clear()
+    assert await hass.config_entries.async_unload(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert env.calls_for("turn_on") == [GUESTS_ID]
+    assert hass.states.get(GUESTS_ID).state == "on"
+    assert hass.states.get(WEEKDAY_ID).state == "off" and hass.states.get(WEEKEND_ID).state == "off"
+
+
+async def test_with_normal_selected_the_global_switch_hands_back_the_normal_schedules_only(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    await live_room(hass, hass_storage, env, freezer)
+    await hass.data[DOMAIN]["global"].async_set_active(False)
+    await hass.async_block_till_done()
+    assert sorted(env.calls_for("turn_on")) == sorted(SOURCES)  # as before the ruling
+    assert hass.states.get(GUESTS_ID).state == "off"
+
+
+async def test_the_global_switch_the_schedule_switch_and_observe_hand_back_the_selected_profile(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    for stop, resume in (
+        (lambda: hass.data[DOMAIN]["global"].async_set_active(False), lambda: hass.data[DOMAIN]["global"].async_set_active(True)),
+        (lambda: room.async_set_setting("schedule", False), lambda: room.async_set_setting("schedule", True)),
+        (lambda: room.async_set_setting("observe", True), lambda: room.async_set_setting("observe", False)),
+    ):
+        env.clear()
+        await stop()
+        await hass.async_block_till_done()
+        assert env.calls_for("turn_on") == [GUESTS_ID] and not room.took_over
+        assert hass.states.get(WEEKDAY_ID).state == "off" and hass.states.get(WEEKEND_ID).state == "off"
+        env.clear()
+        await resume()  # taking the room back switches them off again, as before
+        await hass.async_block_till_done()
+        assert sorted(env.calls_for("turn_off")) == sorted(ALL_IDS) and room.took_over
+        assert all(hass.states.get(e).state == "off" for e in ALL_IDS)
+
+
+async def test_a_schedule_handed_back_with_its_profile_is_not_later_given_back_beside_the_normal_ones(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """Hearth switched Guests on itself, so when it takes the room back and later hands it back with Normal selected the Guests
+    schedule is not "found on": the found-on safeguard of D78 still keeps two schedules from running side by side."""
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    await hass.data[DOMAIN]["global"].async_set_active(False)
+    await hass.async_block_till_done()
+    assert room.profile_handed() == [GUESTS_ID]
+    await hass.data[DOMAIN]["global"].async_set_active(True)
+    await hass.async_block_till_done()
+    assert room.took_over and room.profile_handed() == [] and room.profile_found_on() == []
+    await pick(hass, "Normal")
+    env.clear()
+    await hass.data[DOMAIN]["global"].async_set_active(False)
+    await hass.async_block_till_done()
+    assert sorted(env.calls_for("turn_on")) == sorted(SOURCES)
+    assert hass.states.get(GUESTS_ID).state == "off"
+
+
+async def test_the_handed_back_mark_is_kept_in_the_store(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    assert await hass.config_entries.async_unload(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert stored_profile(hass_storage)["handed"] == [GUESTS_ID]
+    room = await setup_room_again(hass, room.entry)
+    assert room.took_over and room.profile_handed() == [] and room.profile_found_on() == []  # not read as "found on"
+
+
+async def setup_room_again(hass: HomeAssistant, entry):
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return hass.data[DOMAIN]["rooms"][entry.entry_id]
+
+
+async def test_removing_a_room_with_a_profile_selected_gives_back_the_profiles_schedule_only(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    env.clear()
+    await hass.config_entries.async_remove(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert set(env.calls_for("turn_on")) == {GUESTS_ID}
+    assert hass.states.get(GUESTS_ID).state == "on"
+    assert hass.states.get(WEEKDAY_ID).state == "off" and hass.states.get(WEEKEND_ID).state == "off"
+
+
+async def test_removing_a_room_with_normal_selected_still_gives_back_the_normal_schedules(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    env.clear()
+    await hass.config_entries.async_remove(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert set(env.calls_for("turn_on")) == set(SOURCES) and hass.states.get(GUESTS_ID).state == "off"
+
+
+async def test_the_night_temperature_is_not_carried_over_by_a_hand_back(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """The profile's schedule runs on, but eco goes back under the existing rule: only the schedule is handed back."""
+    room = await guests_night(hass, hass_storage, env, services, freezer)
+    await hass.data[DOMAIN]["global"].async_set_active(False)
+    await hass.async_block_till_done()
+    assert env.calls_for("turn_on") == [GUESTS_ID] and eco_writes(services) == [18.0, 15.0]

@@ -7,6 +7,7 @@ from custom_components.hearth.core.profile import (
     NORMAL,
     Profile,
     active_schedule_ids,
+    handback_ids,
     known_schedule_ids,
     plan_night,
     profile_by_id,
@@ -154,3 +155,33 @@ def test_an_unreadable_eco_number_waits_and_keeps_the_record() -> None:
     plan = plan_night(None, record, None)
     assert plan.action == "wait" and plan.record == record
     assert plan_night(18.0, None, None).action == "wait"
+
+
+# ---------------------------------------------------------------- hand-back (owner ruling 2026-12-07)
+
+WEEKDAY, WEEKEND = NORMAL_IDS
+GUEST = "switch.schedule_office_guests"
+
+
+def test_with_normal_selected_the_hand_back_is_what_was_taken_as_it_always_was() -> None:
+    assert handback_ids([WEEKDAY, WEEKEND], [WEEKDAY, WEEKEND, GUEST], None) == [WEEKDAY, WEEKEND]
+    assert handback_ids([WEEKDAY, WEEKEND, GUEST], [WEEKDAY, WEEKEND, GUEST], None) == [WEEKDAY, WEEKEND, GUEST]  # a profile schedule found on
+
+
+def test_with_a_profile_selected_its_schedules_go_back_and_the_normal_ones_stay_off() -> None:
+    assert handback_ids([WEEKDAY, WEEKEND], [WEEKDAY, WEEKEND, GUEST], GUESTS) == [GUEST]
+
+
+def test_a_selected_profile_schedule_goes_back_on_although_it_was_found_off() -> None:
+    assert GUEST not in [WEEKDAY, WEEKEND]  # not in `taken`: Hearth found it off, as a profile's schedule normally is
+    assert handback_ids([WEEKDAY, WEEKEND], [GUEST], GUESTS) == [GUEST]
+
+
+def test_a_profile_schedule_hearth_never_switched_off_is_not_switched_on() -> None:
+    both = Profile("sub3", "Both", (GUEST, "switch.schedule_shared_elsewhere"), None, False, False)
+    assert handback_ids([WEEKDAY], [WEEKDAY, GUEST], both) == [GUEST]
+
+
+def test_a_schedule_a_profile_shares_with_the_room_goes_back_once() -> None:
+    mixed = Profile("sub4", "Mixed", (GUEST, WEEKDAY, GUEST), None, False, False)
+    assert handback_ids([WEEKDAY, WEEKEND], [WEEKDAY, WEEKEND, GUEST], mixed) == [GUEST, WEEKDAY]

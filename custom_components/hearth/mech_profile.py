@@ -155,6 +155,17 @@ class ProfileMixin:
         elif "profile" in self.mechanisms:
             self.mechanisms["profile"].pop("found_on", None)
 
+    def profile_handed(self) -> list[str]:
+        """Profile schedules Hearth itself switched on when it last handed the room back (owner ruling 2026-12-07)."""
+        return [str(e) for e in self._profile_state().get("handed", [])]
+
+    def profile_note_handed(self, ids: list[str]) -> None:
+        """Remember them, so that taking the room over again does not read them as "found on" and give them back beside the room's own."""
+        if ids:
+            self.prof["handed"] = list(dict.fromkeys(ids))
+        elif "profile" in self.mechanisms:
+            self.mechanisms["profile"].pop("handed", None)
+
     # ------------------------------------------------------------- choosing
 
     async def async_select_profile(self, option: str) -> None:

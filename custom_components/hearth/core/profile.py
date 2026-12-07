@@ -117,6 +117,21 @@ def profile_only_ids(normal: Sequence[str], profiles: Sequence[Profile]) -> list
     return [s for s in known_schedule_ids([], profiles) if s not in own]
 
 
+def handback_ids(taken: Sequence[str], managed: Sequence[str], profile: Profile | None) -> list[str]:
+    """The Scheduler schedules Hearth switches back on when it stops driving a room (owner ruling 2026-12-07, D78).
+
+    With Normal selected (`profile` None) it is what it always was: `taken`, the room's own schedules plus any profile
+    schedule Hearth found on. With a profile selected it hands back what the room was running: that profile's schedules,
+    and the room's own stay off. A profile's schedule is normally off, so the "found on" rule does not apply to the
+    selected profile; the "safe to switch" rule does: only a schedule Hearth actually holds off (`managed`) is handed back,
+    so one that also drives another climate entity, which Hearth never switched off, is left alone.
+    """
+    if profile is None:
+        return list(dict.fromkeys(taken))
+    held = set(managed)
+    return [s for s in dict.fromkeys(profile.schedules) if s in held]
+
+
 def profile_issue_key(room_key: str) -> str | None:
     """The profile repair that goes with a room-level Scheduler repair key, or None for a key that has no profile form."""
     return _ROOM_TO_PROFILE_ISSUE.get(room_key)
