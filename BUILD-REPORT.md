@@ -163,6 +163,9 @@ real Versatile Thermostat or a real weather integration:
       Scheduler firing its slot when switched on.
     - A re-sent ETA no longer starts the arrival preheat again over a person's change: the room remembers the override for
       as long as the arrival is live (`mech_arrival._drop_arrival_latch`, `_evaluate_arrival`; D71).
+    - A started hold replaced by one that has not started yet, then cleared or run out in a paused house, now puts the room
+      back and fires `hearth_arrival_expired`: the waiting hold carries the preset the room is still on
+      (`mech_hold.async_service_hold`, `_end_hold`; D79).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

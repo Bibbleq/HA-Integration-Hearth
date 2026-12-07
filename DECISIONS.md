@@ -963,8 +963,9 @@ preheat would use for that preset); without it, at once. `hearth.clear_hold` end
   automation's change on a room that is not paused) during a started hold ends it as an override (`why: override`)
   and is learnt as a normal override.
 - One hold per room. A new call replaces the old one (`why: replaced`); if the old one had started in a paused house the
-  new one carries its restore record, so the room still goes back to what it was before any hold. Persisted across
-  restarts. Observe-only rooms make no hold.
+  new one carries its restore record (and the preset the room is still on), so the room still goes back to what it was
+  before any hold, even if the new one is still waiting for its start when it is cleared or runs out, or is itself
+  replaced. Persisted across restarts. Observe-only rooms make no hold.
 - `next_block` gains `hold` (preset, warm_by, until, reason, started) and reads "comfort until 22:15 (hold)" once started.
   `hearth_hold_ended` carries room, entry_id, vtherm and `why` (expired, override, cleared, replaced).
 
