@@ -69,6 +69,7 @@ from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, c
 from .core.override import WriteLog
 from .mech_arrival import ArrivalMixin
 from .mech_learning import LearningMixin
+from .mech_profile import ProfileMixin
 from .mech_schedule import ScheduleMixin
 from .mech_setback import SetbackMixin
 from .mech_skip import SkipMixin
@@ -98,7 +99,7 @@ def parse_hhmm(value: str, fallback: str) -> time:
     return time(0, 0)
 
 
-class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin):
+class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin):
     """Controller for one VTherm.
 
     Mixin order matters: a later phase's mixin overrides the hooks of an earlier one.
@@ -138,6 +139,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixi
         self.new_room = False
         self._resume_pending = False  # the pause just ended: re-apply the current schedule block once the room is in scope
         self._init_schedule()
+        self._init_profile()
         self._init_source()
         self._init_learning()
         self._init_transfer()
@@ -310,6 +312,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixi
         self._stop_driver_timer()
         self._cancel_coalesce_timer()
         await self.async_source_unload()
+        self.clear_profile_issues()
         await self._store.async_save(self._data_to_save())
 
     # ------------------------------------------------------------- persistence
@@ -337,12 +340,14 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixi
 
     def _load_mechanisms(self) -> None:
         self._load_schedule_state()
+        self._load_profile_state()
         self._load_source_state()
         self._load_learning_state()
         self._load_arrival_state()
 
     def _dump_mechanisms(self) -> dict:
         self._dump_schedule_state()
+        self._dump_profile_state()
         self._dump_source_state()
         self._dump_learning_state()
         self._dump_arrival_state()
@@ -480,6 +485,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixi
         self._update_dormant()
         self._handle_resume()
         await self._reconcile_source(now)
+        await self._reconcile_profile(now)
         await self._evaluate_adaptive(now, force_write)
         await self._evaluate_mechanisms(now, reason)
         self.last_evaluated = now
@@ -660,6 +666,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixi
             "standdown": self.standdown.to_dict(),
             "ledger": self.ledger.to_dict(),
             "scheduler_source": self.source_diagnostics(),
+            "profile": self.profile_diagnostics(),
             "last_reset": self.last_reset,
         }
 

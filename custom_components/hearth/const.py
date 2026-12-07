@@ -280,3 +280,11 @@ SERVICE_CLEAR_HOLD: Final = "clear_hold"
 
 EVENT_ARRIVAL_EXPIRED: Final = f"{DOMAIN}_arrival_expired"  # D71: nobody came (or the arrival was cancelled) and the room went back
 EVENT_HOLD_ENDED: Final = f"{DOMAIN}_hold_ended"  # D79
+
+# ------------------------------------------------------------- room profiles (D78)
+SUBENTRY_PROFILE: Final = "profile"
+CONF_PROFILE_NAME: Final = "name"
+CONF_PROFILE_SCHEDULES: Final = "schedules"
+CONF_PROFILE_NIGHT_TEMP: Final = "night_temperature"
+CONF_PROFILE_LEARNING: Final = "learn_from_manual_changes"
+CONF_PROFILE_SKIP: Final = "forecast_skip"
