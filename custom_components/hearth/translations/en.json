@@ -82,7 +82,8 @@
           "schedule_source": "Schedule source",
           "scheduler_entity_ids": "Scheduler schedules (schedule source)",
           "warm_by_presets": "Presets that count as warm-by",
-          "skippable_first_morning": "First morning block is skippable"
+          "skippable_first_morning": "First morning block is skippable",
+          "arrival_hold_min": "Stay-warm time after an expected arrival (minutes)"
         },
         "data_description": {
           "weather_entity_id": "Optional. Leave empty to share another room's weather entity or the first one in Home Assistant.",
@@ -100,7 +101,8 @@
           "schedule_source": "Where this room's weekly schedule comes from. Scheduler: the Scheduler schedules picked below (if none are picked, the schedule set with hearth.set_schedule, as before). Explicit: the schedule set with hearth.set_schedule; any Scheduler schedules picked below are ignored and handed back.",
           "scheduler_entity_ids": "Optional. Scheduler component schedules (switch.schedule_*) that define this room's weekly schedule. When set, Hearth derives the schedule from them and hearth.set_schedule is refused for this room. When the room's schedule switch is on, Hearth switches these schedules off itself and switches them back on when it stops driving the room.",
           "warm_by_presets": "Slots that set one of these presets become warm-by blocks (with preheat); the rest switch at their start time.",
-          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip."
+          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip.",
+          "arrival_hold_min": "When hearth.expect_arrival was called and nobody comes, a room Hearth has warmed stays warm this long past the latest ETA, then goes back to what it was doing. 60 by default. A bedroom can let go sooner than the living room."
         }
       }
     },
@@ -247,6 +249,9 @@
     "binary_sensor": {
       "dormant": {
         "name": "Dormant"
+      },
+      "arrival_expected": {
+        "name": "Arrival expected"
       }
     }
   },
@@ -414,6 +419,77 @@
         "vtherm_entity_id": {
           "name": "VTherm",
           "description": "Alternatively, the VTherm climate entity the room drives."
+        }
+      }
+    },
+    "expect_arrival": {
+      "name": "Expect arrival",
+      "description": "Tell Hearth somebody is on the way. Rooms that are paused with the house plan as if the pause ended at the ETA and start warming in time. A second call replaces the first.",
+      "fields": {
+        "eta_minutes": {
+          "name": "ETA (minutes)",
+          "description": "Minutes from now until somebody is expected. Give this or Arrive at."
+        },
+        "arrive_at": {
+          "name": "Arrive at",
+          "description": "The time somebody is expected: a date and time, or a time of day (the next time the clock reads it). Give this or ETA (minutes)."
+        },
+        "rooms": {
+          "name": "Rooms",
+          "description": "Limit to these rooms, by climate entity (also accepts a room name or config entry id). Default: every room whose schedule switch is on."
+        },
+        "source": {
+          "name": "Source",
+          "description": "Free text for the diagnostics (eta, calendar, notification)."
+        },
+        "hold_minutes": {
+          "name": "Stay-warm time (minutes)",
+          "description": "How long to keep started rooms warm past the ETA when nobody arrives. Default: each room's own stay-warm option."
+        }
+      }
+    },
+    "cancel_arrival": {
+      "name": "Cancel arrival",
+      "description": "Nobody is coming after all. Rooms Hearth started go back to what they were doing and Hearth fires hearth_arrival_expired for each.",
+      "fields": {}
+    },
+    "hold": {
+      "name": "Hold",
+      "description": "Keep rooms on a preset until a set time, optionally warm by a set time. Hearth follows it and forgets it: nothing during a hold is learnt from, and it works while the house is paused.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms, by climate entity (also accepts a room name or config entry id)."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "The preset to hold. Default comfort."
+        },
+        "until": {
+          "name": "Until",
+          "description": "When the hold ends: a date and time, or a time of day. Give this or Minutes."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "How long the hold lasts, counted from the warm-by time when there is one, otherwise from now. Give this or Until."
+        },
+        "warm_by": {
+          "name": "Warm by",
+          "description": "When the room should be at temperature. Hearth starts it at this time less the room's own lead. Leave empty to start now."
+        },
+        "reason": {
+          "name": "Reason",
+          "description": "Free text shown on the room's next-block sensor."
+        }
+      }
+    },
+    "clear_hold": {
+      "name": "Clear hold",
+      "description": "End holds early. A room still paused with the house goes back to what the hold found.",
+      "fields": {
+        "rooms": {
+          "name": "Rooms",
+          "description": "The rooms, by climate entity (also accepts a room name or config entry id)."
         }
       }
     }

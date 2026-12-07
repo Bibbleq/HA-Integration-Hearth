@@ -62,6 +62,7 @@ CONF_SCHEDULER_ENTITIES: Final = "scheduler_entity_ids"
 CONF_WARM_BY_PRESETS: Final = "warm_by_presets"
 CONF_SKIPPABLE_FIRST_MORNING: Final = "skippable_first_morning"
 CONF_SCHEDULE_SOURCE: Final = "schedule_source"  # D75: which schedule tool the room follows (SCHEDULE_SOURCES)
+CONF_ARRIVAL_HOLD_MIN: Final = "arrival_hold_min"  # D71: minutes a started room stays warm past the latest ETA when nobody arrives
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"
@@ -87,6 +88,7 @@ TIER2_DEFAULTS: Final = {
     CONF_WARM_BY_PRESETS: [PRESET_COMFORT, PRESET_BOOST],
     CONF_SKIPPABLE_FIRST_MORNING: True,
     CONF_SCHEDULE_SOURCE: DEFAULT_SCHEDULE_SOURCE,
+    CONF_ARRIVAL_HOLD_MIN: 60,
 }
 
 # ------------------------------------------------------------- Tier 1 entity defaults
@@ -271,3 +273,10 @@ SERVICE_UNDO_RESET: Final = "undo_reset"
 SERVICE_REFRESH_FORECAST: Final = "refresh_forecast"
 SERVICE_RECOMPUTE: Final = "recompute"
 SERVICE_BOOST: Final = "boost"
+SERVICE_EXPECT_ARRIVAL: Final = "expect_arrival"  # D70
+SERVICE_CANCEL_ARRIVAL: Final = "cancel_arrival"
+SERVICE_HOLD: Final = "hold"  # D79
+SERVICE_CLEAR_HOLD: Final = "clear_hold"
+
+EVENT_ARRIVAL_EXPIRED: Final = f"{DOMAIN}_arrival_expired"  # D71: nobody came (or the arrival was cancelled) and the room went back
+EVENT_HOLD_ENDED: Final = f"{DOMAIN}_hold_ended"  # D79
