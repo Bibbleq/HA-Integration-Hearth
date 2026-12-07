@@ -860,3 +860,84 @@ Saving the options form keeps every option it does not carry (the stored schedul
 a submission that leaves the setting out keeps the current one, because the field defaults to it. The existing rule that
 an optional entity field (weather, outdoor sensor, workday, Scheduler entities) left out of a submission is cleared is
 untouched.
+
+## D78. Room profiles: a named alternative way of using a room
+
+A room can be used outside its normal pattern for a while: guests in the Office, a child home sick, a room being
+decorated. Before this the swap was an automation changing the room's Scheduler entities, the eco temperature and the
+learning switch one at a time, which could half-apply, and a schedule Hearth did not know about could be switched back
+on behind it (5 and 6 December). A **profile** is Hearth's own, saved with the room: a name, the Scheduler schedules the
+room follows while it is on, an optional night temperature, and whether Hearth learns from manual changes and runs the
+forecast skip meanwhile. Hearth decides what a profile is; an automation decides when it is on.
+
+**Defined in the UI, one config subentry per profile** on the room's entry (add, edit and remove from the room's
+*Profiles* list). Name (not empty, not `Normal`, unique in the room ignoring case), Schedules (Scheduler `switch`
+entities, at least one), Night temperature (optional, not above the room's comfort band maximum), Learn from manual
+changes (default off) and Forecast skip (default off). Nothing else edits a profile, and an automation cannot. A change
+to a subentry reloads the room through the entry's existing update listener, once.
+
+**Switched by `select.hearth_<room>_profile`**: options `Normal` plus each profile's name. The select is the only way a
+profile becomes active. Hearth runs no timer for a profile, offers no per-use override (a different night temperature is
+a change to the profile, or another profile) and never reverts one by itself; the select stays where it was put until
+something sets it. The choice is stored in the room's store by the profile's subentry id, so it survives a restart and a
+reload, and a renamed profile stays selected under its new name. A profile that has been deleted is gone: the room reads
+as `Normal` after the reload (the spec says nothing else, so no other fallback), and a night temperature it wrote is put
+back as below.
+
+**What the room follows.** `HearthRoom.source_ids` is the one seam: the selected profile's schedules while one is on, the
+room's own otherwise. `known_source_ids` is every schedule Hearth knows for the room (its own and every profile's). Hearth
+keeps all of the known ones switched off while it drives the room, so a profile's schedules are off before the profile is
+ever selected, and a profile schedule switched on by anyone is switched off again (D48 applies to every one Hearth keeps
+off). A schedule that also drives a climate entity that is not a Hearth room with its schedule switch on is not switched
+off while it is not the one in use, because that would stop the other room (the repair below says so). Selecting a profile
+re-derives the schedule from its entities at once; the schedule that was derived from the old ones is not a fallback for
+the new, so a profile whose schedule is missing leaves the room with no schedule, not the normal one, and nothing is
+handed back. A room on the `explicit` schedule source has no Scheduler schedules to swap: its profiles do nothing, and
+the select says so in the diagnostics. A room with only a stored schedule and a profile follows the profile's schedules
+while it is on and its stored schedule again after `Normal`.
+
+**Hand-back.** On unload, removal or the global switch going off, the room's own schedules are handed back on exactly as
+before (D31 to D37, D75). A schedule that belongs only to a profile is handed back **only if Hearth found it on** when it
+took it over; it is normally off, and switching it on beside the room's own would start two schedules. The list of those
+is kept in the room's store, so a restart between the take-over and the hand-back does not lose it.
+
+**Switching.** Selecting a profile, or `Normal`, clears the stand-down and the applied-block memory, so the current block
+of the new schedule is applied in the same evaluation (compare D46); preheat for the next warm-by block runs as normal. A
+dormant room (paused, away, safety...) writes nothing: it applies the block, and the night temperature, when it resumes
+(D46 already makes a resume apply the current block).
+
+**Night temperature.** While a profile with one is on, Hearth writes it to the VTherm's eco preset number and records
+what was there (`found`) and what it wrote (`written`). When the profile ends it puts `found` back only if the number
+still holds `written` (the D61 rule); if someone changed it meanwhile theirs stands. Moving from one profile straight to
+another keeps the original `found`; an eco edited between the two becomes the new normal. It is written only when Hearth
+drives the room (global switch on, not observing, schedule switch on) and the room is not dormant; the global switch off
+is the one dormancy that still lets the old value go back, because that hands the room back. If the cold-morning setback
+is active when the value changes, it is ended first (so it does not put a stale value back); the setback's own bedtime
+decision then works from the profile's value, as the spec asks. Unloading the room does not restore eco: the record is
+kept and the selection persists, so a reload carries on. The clamp is the room's comfort band maximum; a value above it
+(the band was lowered after the profile was saved) is refused, logged once and tried again on the next reload.
+
+**Learning.** With a profile on whose "learn from manual changes" is off, a manual change or boost still stands Hearth
+down exactly as usual, but writes no ledger entry, no boost event and no schedule hint (ignored with reason `profile`).
+The room's own override-learning switch keeps its existing meaning (off: no stand-down either) and is checked first.
+Warming-rate runs are not affected: warm-ups always feed the model. **Forecast skip** runs only if both the room's skip
+switch and the profile say so, and a profile's schedule marks its first morning block skippable only if the profile turns
+the skip on, so by default a profile's first morning is followed as written.
+
+**Checks, raised as repairs when the profile is saved.** The three checks the room's own schedules have, run for every
+profile whether or not it is on (an evaluation, so also when the schedules change or a peer room's switch changes, and
+the repair clears when the cause is fixed): two of a profile's schedules claim the same day
+(`profile_day_conflict`), a slot that is not a preset change or has a sunrise/sunset time
+(`profile_unsupported_action`), and a schedule that also drives a climate entity that is not a Hearth room with its
+schedule switch on (`profile_shared_source`). Issue ids are `<key>_<subentry id>`; they carry the profile's name. A
+schedule that is missing or unavailable is not judged. The entity pickers in the form only offer Scheduler `switch`
+entities, so "not a Scheduler entity" cannot be saved; "does not exist" and "targets a different climate" are read as
+"unavailable" and "shared source".
+
+**Where it shows.** `select.hearth_<room>_profile` (attributes `in_force`, `schedules`, `night_temperature`,
+`learn_from_manual_changes`, `forecast_skip`), `sensor.hearth_<room>_next_block` (attributes `profile`,
+`profile_in_force`; `source_entities` is the schedules in use), the config-entry diagnostics (`profile`) and
+`hearth_diagnostic` events of kind `profile`, `profile_night`, `profile_removed` and `profile_inactive`.
+
+Not built here: profiles in an ha-chauffage room (a later release; the schedule is the only part that is a pointer, and
+`source_ids` is where it would change), and the Home Assistant automation that drives the select (README example).
