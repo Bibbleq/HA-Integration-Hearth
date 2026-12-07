@@ -796,3 +796,67 @@ the radiator). The median rather than the mean, so one wild run moves nothing. T
 temperature is missing: the fit needs it, the median does not. `sensor.hearth_<room>_warming_rate` shows the rate in use
 with `basis`: `fit`, `median` or `default`, plus `early_min_runs`. On the day: Living Room 1.47 (105 min for 2.2 C
 instead of 120), Office 1.80 (90 min for 2.4 C), Main Bedroom 1.32 (unchanged at the cap for 2.5 C).
+
+## D69. Time to comfort: one number per room and one for the house
+
+Anything outside Hearth that needs "how long would the house take to warm up" (the pre-arrival warm-up automation, an
+ETA sensor) carried its own flat figure of minutes per degree. Hearth already holds each room's learnt warming rate, so
+it now publishes the answer.
+
+`sensor.hearth_<room>_time_to_comfort` is the minutes the room would take to go from its current temperature to its
+comfort target: `lead_minutes(target - current, warming_rate(...), safety_factor)`, the same two functions the preheat
+plan uses, without the `max_preheat_min` cap, so the number is the real estimate. The target is the VTherm's comfort
+preset temperature (the adaptive target when the VTherm has no preset number), the outdoor temperature is the room's own
+reading, and the safety factor is the preheat's, learnt multiplier included. Rounded to whole minutes. 0 when the room
+is at or above target. Unknown when the target or the room temperature is (a VTherm that is unavailable). Attributes:
+`target`, `deficit`, `rate`, `basis` (`fit` / `median` / `default`, as on the warming-rate sensor) and `capped_lead`,
+the value preheat would use. The calculation is `core.preheat.time_to_comfort`, tested without Home Assistant.
+
+`sensor.hearth_time_to_comfort_max` is the largest of the rooms' values, with the room's name in `room`. Rooms that are
+observing are left out (Hearth is not heating them); unknown when no room has a value. One per house: the config entry
+that owns the global switches creates it.
+
+Both read the room, they never write to it, so they keep updating while `switch.hearth_paused` is on, while a room is
+dormant for any reason, and for an observing room. That is their whole use: an automation reads them while nobody is
+home.
+
+## D74. Every Hearth service call carries a parent context
+
+Every service call Hearth makes (preset and preset-temperature writes, the timed preset behind `hearth.boost`, the
+Scheduler switches it takes over and hands back, the forecast and workday lookups) goes through
+`hearth_call.async_call_service`, which gives the call a context with `parent_id` set and no `user_id`. Home Assistant
+reads a context with a parent as an automation's doing. Integrations that watch the thermostat and treat a change with
+neither user nor parent as a change on the device (ha-chauffage starts an override on one) leave Hearth's writes alone.
+No effect on a Scheduler room. The parent id is one constant for the process; each call gets a fresh context pointing at
+it.
+
+Nothing in Hearth reads this context. Its own writes are recognised by the write log (D47), and a change is a person's
+only when its context carries a user, which these never do, so the classification is unchanged: tests cover that the VTherm
+state a Hearth write produces, carrying the call's context, is still neither an override nor learnt from, and that a
+person's change and an automation's (a context with its own parent) still classify as before. A test also runs the
+whole of a room's own activity and fails if any call it makes lacks the parent, so a new call added outside the helper
+is caught.
+
+## D75. Schedule source is a per-room option
+
+`schedule_source` in the room's options says where the room's weekly schedule comes from. 0.8.0 offers two values:
+`scheduler` (the default: the Scheduler component schedules picked in `scheduler_entity_ids`, as built in 0.6.0, D31 to
+D37) and `explicit` (the schedule set with `hearth.set_schedule`, as before any source was picked). Later releases add
+the ha-chauffage values; the list lives in `core.schedule_source.SCHEDULE_SOURCES`, and `HearthRoom.schedule_source` is
+the one place that answers "what is my schedule" (`scheduler`, `explicit` or `none`, as `next_block` already reports).
+
+An entry with no setting reads as `scheduler`, so nothing migrates and nothing changes: a room with Scheduler entities
+follows them, and a room with none and a stored schedule is still on the stored schedule. `scheduler` with no entities
+picked is the same as before the option existed. An unknown stored value reads as the default.
+
+`explicit` ignores any Scheduler entities still stored in the options, and keeps them stored, so moving back is one
+change. `hearth.set_schedule` is accepted for an `explicit` room and refused for a `scheduler` room that has entities
+(the message now says how to change the source). Changing the source reloads the room as any option change does, and
+the reload hands the schedules back to Scheduler: the hand-back works from the list of schedules Hearth actually
+switched off when it took the room over, not from the options (which by then name the new source). Before this a room
+whose Scheduler entities were cleared in the options was reloaded with those schedules left off.
+
+Saving the options form keeps every option it does not carry (the stored schedule, anything a later release adds), and
+a submission that leaves the setting out keeps the current one, because the field defaults to it. The existing rule that
+an optional entity field (weather, outdoor sensor, workday, Scheduler entities) left out of a submission is cleared is
+untouched.

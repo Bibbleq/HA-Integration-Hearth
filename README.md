@@ -80,6 +80,12 @@ times. The schedule (phase 3) is also stored here, edited via the `hearth.set_sc
 HA Scheduler entities instead (`scheduler_entity_ids`, `warm_by_presets`, `skippable_first_morning`; see
 [Using the Scheduler card as the schedule source](#using-the-scheduler-card-as-the-schedule-source)).
 
+**Schedule source** (`schedule_source`, D75) says where a room's weekly schedule comes from. *Scheduler schedules*
+(`scheduler`, the default, and what every room saved before the option existed reads as) follows the Scheduler
+entities picked in the same form; with none picked it follows the schedule stored with `hearth.set_schedule`, exactly
+as before. *Explicit* (`explicit`) follows the stored schedule only: any Scheduler schedules still picked are ignored
+(and handed back to Scheduler if Hearth had switched them off), and are kept in the options so you can switch back.
+
 **Tier 3, constants**: everything else lives in one `DEFAULTS` dict in `const.py`. Any key can be
 overridden from `configuration.yaml`:
 
@@ -110,6 +116,8 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 | `sensor.hearth_<room>_skip_preview` | Today until the decision time, then tomorrow: likely / unlikely / unknown, with the forecast basis |
 | `sensor.hearth_<room>_setback_status` | idle / active, with the coldest-morning forecast, eco base and target, restore time |
 | `sensor.hearth_<room>_warming_rate` | C/h at the current outdoor temperature, with model constants and run count |
+| `sensor.hearth_<room>_time_to_comfort` | Minutes the room would take to reach its comfort target from now, at its own learnt warming rate (D69). An uncapped estimate (preheat's `max_preheat_min` does not apply), rounded to whole minutes, 0 at or above target, unknown while the target or the room temperature is. Attributes: `target`, `deficit`, `rate`, `basis` (`fit` / `median` / `default`) and `capped_lead` (what preheat would use). Updates while the house is paused or the room is dormant, because it only reads |
+| `sensor.hearth_time_to_comfort_max` | The largest `time_to_comfort` of the rooms Hearth is driving (observing rooms are left out), with the room's name in the `room` attribute. Unknown when no room has a value. One for the house, on the *Hearth* device. For an outside automation: "how long would the house take", read while nobody is home |
 | `sensor.hearth_<room>_next_block` | Phase 3: "comfort by 06:30, preheat est. 05:52", then "comfort by 06:30, preheating since 05:52" once preheat has started (D62; attribute `preheat_running`). Attributes include `schedule_source` (`scheduler` / `explicit` / `none`), `source_entities`, `source_blocked_reason` and `derived_at` |
 | `sensor.hearth_<room>_stand_down` | none / until (local timestamp), with cause and the last external change |
 | `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply |
@@ -126,7 +134,7 @@ sensors carry `last_reset_at` and `last_reset_bucket` while a reset can still be
 | `hearth.override` | room, `duration` | Stand Hearth down deliberately ("heat normally for 3 h"). Ends an active skip and restores the preset. Works whether or not override learning is on |
 | `hearth.recompute` | room (optional), `force` | Force an adaptive recompute and write |
 | `hearth.refresh_forecast` | room (optional) | Fetch the forecast now |
-| `hearth.set_schedule` | room, `schedule` | Replace a room's warm-by schedule (phase 3). Refused for a room that takes its schedule from Scheduler entities |
+| `hearth.set_schedule` | room, `schedule` | Replace a room's warm-by schedule (phase 3). Refused for a room whose schedule source is Scheduler schedules with entities picked |
 | `hearth.reset_learning` | room, `bucket` (optional) | Clear the ledger, or one bucket (phase 4). `bucket: warming_rate` instead clears the learned warming rate and any run in progress, back to the 1.0 C/h default; do this after changing the VTherm's temperature sensor. An empty bucket never touches the warming rate. What is cleared is kept so `hearth.undo_reset` can bring it back |
 | `hearth.export_learning` | room (optional), `parts` (optional) | Return a room's learnt values as response data: `warming_rate`, `ledger`, `running_mean`. Name one room for its data directly, none for every room under `rooms`. Writes nothing to disk |
 | `hearth.import_learning` | room, `data`, `parts` (optional) | Replace a room's learnt values with data from `export_learning`. Everything is checked before anything is applied |
@@ -425,6 +433,14 @@ unavailable source is only a diagnostic event and a log line.
 | `scheduler_unsupported_action` | A slot is not a preset change (or has a sunrise/sunset time). That schedule is unusable and the change is not applied |
 | `no_preset_entities` | The room is live (not observing) but its VTherm has no per-room preset temperature numbers, so Hearth leaves it alone. Untick "use central configuration" for preset temperatures in the VTherm; it then creates the numbers at 7 C, so set them before Hearth takes over |
 | `scheduler_source_enabled` | A source schedule is still on two minutes after Hearth took the room over or switched it off again, so two systems may be changing presets (Hearth's own `switch.turn_off` is not working). Turn it off, or hand the room back |
+
+## Hearth's own writes
+
+Every service call Hearth makes (preset and preset temperature writes, the timed preset behind `hearth.boost`, the
+Scheduler switches, the forecast and workday lookups) carries a context with a `parent_id` and no user (D74). Home
+Assistant treats that as an automation's doing, so another integration watching the thermostat can tell a Hearth write
+from a person's. Hearth recognises its own writes by its write log, as before; nothing about how it tells a person's
+change from an automation's (D47) depends on this.
 
 ## Safety behaviour
 
