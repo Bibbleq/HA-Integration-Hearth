@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, ROOM_SWITCHES, SIGNAL_GLOBAL_UPDATE, SWITCH_DEFAULTS
-from .entity import HearthEntity
+from .entity import HearthEntity, PublishOnChange
 from .room import HearthRoom
 
 ICONS = {
@@ -57,14 +57,14 @@ class RoomMechanismSwitch(HearthEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.room.async_set_setting(self._key, True)
-        self.async_write_ha_state()
+        self._publish_if_changed()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.room.async_set_setting(self._key, False)
-        self.async_write_ha_state()
+        self._publish_if_changed()
 
 
-class _GlobalSwitch(SwitchEntity):
+class _GlobalSwitch(PublishOnChange, SwitchEntity):
     """Shared plumbing for the integration-wide switches."""
 
     _attr_has_entity_name = True
@@ -84,7 +84,7 @@ class _GlobalSwitch(SwitchEntity):
 
     @callback
     def _on_update(self) -> None:
-        self.async_write_ha_state()
+        self._publish_if_changed()
 
 
 class GlobalActiveSwitch(_GlobalSwitch):
