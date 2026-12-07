@@ -107,6 +107,13 @@ real Versatile Thermostat or a real weather integration:
     classification (D47) is unchanged.
   - `schedule_source` room option (D75): `scheduler` (default, what existing rooms read as) or `explicit`. A
     scheduler-to-explicit change hands the Scheduler schedules back from the list Hearth took over.
+  - Expected arrival (D70 to D73): `hearth.expect_arrival` / `hearth.cancel_arrival`; per-room `arrival_hold_min`
+    option (default 60); `binary_sensor.hearth_arrival_expected`; `arrival_eta`, `arrival_start`, `arrival_latched` on
+    `next_block`; `arrival_preheat` on the dormant sensor; `hearth_arrival_expired` (`last: true` on the final room).
+    D46 is amended: a room with an arrival latch keeps it when the pause ends. Planning in `core.arrival`, glue in
+    `mech_arrival.py`.
+  - Holds and the missed block (D79, D80): `hearth.hold` / `hearth.clear_hold`, `hearth_hold_ended`, `hold` and
+    `missed_block` on `next_block`. Planning in `core.hold` and `core.missed`, glue in `mech_hold.py`.
   - Verify on the live system:
     1. `sensor.hearth_<room>_time_to_comfort` reads a sane number for each room (compare with `sensor.hearth_<room>_warming_rate`
        and the room's deficit), and `sensor.hearth_time_to_comfort_max` names the slowest live room. Turn the pause on
@@ -115,6 +122,14 @@ real Versatile Thermostat or a real weather integration:
        made at a block boundary), and the following VTherm state change is not read as an override.
     3. Open the room options: *Schedule source* is *Scheduler schedules* for every existing room, and saving the form
        unchanged changes no option.
+    4. Pause the house, call `hearth.expect_arrival` with an ETA a few hours out and check each room's `arrival_start`
+       differs by its own lead, then wait for one room to start: preset set, `arrival preheat since HH:MM` on
+       `next_block`, `binary_sensor.hearth_arrival_expected` on. Unpause and check the room keeps its preset.
+    5. Call `hearth.cancel_arrival` and check started rooms return to eco and `hearth_arrival_expired` fires with
+       `last: true` once.
+    6. `hearth.hold` on one room for 30 minutes in a paused house: preset written, `hold` attribute set; wait for
+       the end and check it goes back and `hearth_hold_ended` fires.
+    7. Save the room options form unchanged: `arrival_hold_min` reads 60 and nothing else changes.
 
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).

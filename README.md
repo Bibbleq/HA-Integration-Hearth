@@ -139,6 +139,10 @@ sensors carry `last_reset_at` and `last_reset_bucket` while a reset can still be
 | `hearth.export_learning` | room (optional), `parts` (optional) | Return a room's learnt values as response data: `warming_rate`, `ledger`, `running_mean`. Name one room for its data directly, none for every room under `rooms`. Writes nothing to disk |
 | `hearth.import_learning` | room, `data`, `parts` (optional) | Replace a room's learnt values with data from `export_learning`. Everything is checked before anything is applied |
 | `hearth.undo_reset` | room | Put back what the last `reset_learning` cleared in that room |
+| `hearth.expect_arrival` | `eta_minutes` or `arrive_at`, `rooms`, `source`, `hold_minutes` (all optional but the ETA) | Somebody is on the way: rooms in a paused house warm up in time, each by its own lead. A second call replaces the first. See [Expecting somebody home](#expecting-somebody-home) |
+| `hearth.cancel_arrival` | none | End the expected arrival; rooms Hearth started go back to what it found |
+| `hearth.hold` | `rooms`, `preset`, `until` or `minutes`, `warm_by`, `reason` | Hold rooms on a preset until a time, even in a paused house. See [Holding rooms](#holding-rooms) |
+| `hearth.clear_hold` | `rooms` | End a hold early |
 
 `room` is either `entry_id` (config entry selector) or `vtherm_entity_id` (the climate entity the room drives).
 
@@ -296,6 +300,100 @@ both set, `switch.hearth_active` off wins. The pause is remembered across restar
 Unpausing ends any stand-down (it is a fresh start) and applies the current schedule block of every room whose
 schedule switch is on; a skip, setback or preheat starts only by its usual rules. Leaving other kinds of dormancy
 (a window closing, a presence change) is unchanged: whatever was set meanwhile stands until the next block.
+
+## Expecting somebody home
+
+While the house is paused Hearth writes nothing. `hearth.expect_arrival` lets one thing through: **preheat** for somebody
+who is on the way. Each room plans as if the pause ended at the ETA. If the block in force then is comfort or boost it
+warms by the ETA; if it is eco and a warm-by block follows, it plans that block as normal preheat would; if the
+schedule has nothing for that hour it does nothing (use a hold for a room wanted warm anyway). Every room has its own
+lead, so a cold bedroom starts earlier than a warm one. A thermostat that is off is turned to heat first.
+
+When the pause ends the started rooms keep warming: Hearth no longer drops them to the current block at the moment
+somebody walks in. If nobody comes, each started room lets go `arrival_hold_min` minutes (room option, default 60)
+after the latest ETA, goes back to what Hearth found and fires `hearth_arrival_expired`, with `last: true` on the final
+room, so your own away rules can run again. `binary_sensor.hearth_arrival_expected` shows whether an arrival is live and
+which rooms have started; `sensor.hearth_<room>_next_block` reads "arrival preheat since HH:MM" while a room is warming.
+
+```yaml
+# Re-send the ETA as the estimate moves; a later ETA never un-starts a room
+- alias: Tell Hearth when Ben is on the way
+  triggers:
+    - trigger: state
+      entity_id: sensor.ben_travel_time_home
+  conditions:
+    - condition: state
+      entity_id: switch.hearth_paused
+      state: "on"
+    - condition: template
+      value_template: "{{ states('sensor.ben_travel_time_home') | is_number }}"
+  actions:
+    - action: hearth.expect_arrival
+      data:
+        eta_minutes: "{{ states('sensor.ben_travel_time_home') | float }}"
+        source: travel time
+
+# Nobody came: run the away rules again
+- alias: Back to away when the arrival lapses
+  triggers:
+    - trigger: event
+      event_type: hearth_arrival_expired
+      event_data:
+        last: true
+  actions:
+    - action: script.turn_on
+      target:
+        entity_id: script.away_rules
+```
+
+## Holding rooms
+
+`hearth.hold` is an instruction Hearth follows and forgets. It keeps the named rooms on a preset until `until` (or for
+`minutes`, counted from `warm_by` when one is given, otherwise from now). With `warm_by` the room starts at warm-by
+minus its own lead; without it, at once. Schedule blocks that would start inside the hold are skipped, and at the end the
+room applies whatever block is current. A hold is never learnt from, it works in a paused house, and it survives the
+pause ending. If the house is still paused when it ends, the room goes back to what Hearth found. A person changing the
+room ends the hold (`hearth_hold_ended`, `why: override`). A new call replaces the old hold, so an automation can re-send
+it. `sensor.hearth_<room>_next_block` carries a `hold` attribute and reads "comfort until 22:15 (hold)".
+
+Hearth does not decide who is home or how late is too late; that is your automation's call. It gives you the signal for
+the one case the pause leaves behind: `missed_block` on the same sensor is the last warm-by block that ended while the
+house was paused (preset, started, ended). It clears when the room's next warm-by block starts.
+
+```yaml
+# Home late, with the evening comfort block already missed: warm the living room and kitchen for three hours
+- alias: Warm the downstairs rooms on a late return
+  triggers:
+    - trigger: state
+      entity_id: switch.hearth_paused
+      to: "off"
+  conditions:
+    - condition: template
+      value_template: >
+        {{ state_attr('sensor.hearth_living_room_next_block', 'missed_block') is not none }}
+  actions:
+    - action: hearth.hold
+      data:
+        rooms: [Living Room, Kitchen]
+        preset: comfort
+        minutes: 180
+        reason: late return
+
+# A guest is staying: Guest Room comfortable from 17:00 to 23:00 tomorrow
+- alias: Guest room for the visitor
+  triggers:
+    - trigger: state
+      entity_id: input_boolean.guest_staying
+      to: "on"
+  actions:
+    - action: hearth.hold
+      data:
+        rooms: [Guest Room]
+        preset: comfort
+        warm_by: "17:00:00"
+        until: "23:00:00"
+        reason: guest
+```
 
 ## Enabling each phase
 
