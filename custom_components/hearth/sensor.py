@@ -8,13 +8,16 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.const import UnitOfTemperature, UnitOfTime
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
+from .core.preheat import rate_basis, slowest_room
 from .entity import HearthEntity
 from .room import HearthRoom
 
@@ -185,7 +188,7 @@ def _warming_rate_attrs(room: HearthRoom) -> dict[str, Any]:
     return {
         "learned": learned,
         # D68: "fit" = the delta-aware model (min_runs or more), "median" = the observed rates alone, "default" = 1.0 C/h
-        "basis": ("fit" if model.n_runs >= min_runs else "median") if learned else "default",
+        "basis": rate_basis(model, learned, min_runs),
         "a": model.a,
         "b": model.b,
         "evidence_count": model.n_runs,
@@ -354,7 +357,11 @@ def all_descriptions() -> tuple[HearthSensorDescription, ...]:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     room: HearthRoom = hass.data[DOMAIN]["rooms"][entry.entry_id]
-    async_add_entities(HearthSensor(room, description) for description in all_descriptions())
+    entities: list[SensorEntity] = [HearthSensor(room, description) for description in all_descriptions()]
+    entities.append(TimeToComfortSensor(room))
+    if hass.data[DOMAIN]["global"].owner_entry_id == entry.entry_id:
+        entities.append(TimeToComfortMaxSensor(hass))  # one per house, owned like the global switches
+    async_add_entities(entities)
 
 
 class HearthSensor(HearthEntity, SensorEntity):
@@ -376,3 +383,90 @@ class HearthSensor(HearthEntity, SensorEntity):
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self.room)
+
+
+class TimeToComfortSensor(HearthEntity, SensorEntity):
+    """sensor.hearth_<room>_time_to_comfort (D69): minutes until the room reaches its comfort target, at its own warming rate.
+
+    The estimate is not capped at the preheat limit and is kept up to date while the house is paused or the room is
+    dormant: it reads the room, it never writes to it.
+    """
+
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, room: HearthRoom) -> None:
+        super().__init__(room, "time_to_comfort")
+
+    @property
+    def native_value(self) -> int | None:
+        estimate = self.room.time_to_comfort()
+        return None if estimate is None else round(estimate.minutes)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        estimate = self.room.time_to_comfort()
+        if estimate is None:
+            return {"target": None, "deficit": None, "rate": None, "basis": None, "capped_lead": None}
+        return {
+            "target": round(estimate.target, 2),
+            "deficit": round(estimate.deficit, 2),
+            "rate": round(estimate.rate, 2),
+            "basis": estimate.basis,
+            "capped_lead": round(estimate.capped_lead, 1),
+        }
+
+
+class TimeToComfortMaxSensor(SensorEntity):
+    """sensor.hearth_time_to_comfort_max (D69): the largest time to comfort over the rooms Hearth drives, naming the room.
+
+    Observing rooms are left out (Hearth is not heating them). One per house: the entry that owns the global switches
+    adds it.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "time_to_comfort_max"
+    _attr_unique_id = f"{DOMAIN}_global_time_to_comfort_max"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, "global")},
+            name="Hearth",
+            manufacturer="Hearth",
+            model="Global controls",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_ROOM_UPDATE, self._on_update))
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_GLOBAL_UPDATE, self._on_update))
+
+    @callback
+    def _on_update(self, *_args: Any) -> None:
+        self.async_write_ha_state()
+
+    def _slowest(self) -> tuple[str, float] | None:
+        values: dict[str, float | None] = {}
+        for room in self.hass.data[DOMAIN]["rooms"].values():
+            if room.observing:
+                continue
+            estimate = room.time_to_comfort()
+            values[room.room_name] = None if estimate is None else round(estimate.minutes)
+        return slowest_room(values)
+
+    @property
+    def native_value(self) -> int | None:
+        slowest = self._slowest()
+        return None if slowest is None else int(slowest[1])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        slowest = self._slowest()
+        return {"room": slowest[0] if slowest else None}

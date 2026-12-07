@@ -18,12 +18,13 @@ from .const import (
     CONF_WORKDAY,
     DORMANT_TRANSIENT,
     DORMANT_WINDOW,
+    PRESET_COMFORT,
     PRESET_ECO,
     SWITCH_PREHEAT,
     SWITCH_SCHEDULE,
 )
 from .core.forecast import SUNNY_CONDITIONS
-from .core.preheat import HeatingRun, WarmingModel, lead_minutes, preheat_start, warming_rate
+from .core.preheat import HeatingRun, TimeToComfort, WarmingModel, lead_minutes, preheat_start, time_to_comfort, warming_rate
 from .core.schedule import BlockInstance, Schedule, ScheduleError
 from .hearth_call import async_call_service
 from .mech_learning import STANDDOWN_TIMED_PRESET
@@ -115,6 +116,27 @@ class ScheduleMixin:
         if value is None and preset == "comfort" and self.comfort is not None:
             value = self.comfort.quantised
         return value
+
+    def time_to_comfort(self) -> TimeToComfort | None:
+        """D69: how long the room would take to reach its comfort target now, from its own warming rate and uncapped.
+
+        Reads only the latest snapshot and the learnt model, writes nothing, and does not care whether the room is
+        dormant or the house is paused: that is what an automation outside Hearth wants to know while nobody is home.
+        None when the comfort target or the room temperature is unknown.
+        """
+        return time_to_comfort(
+            self.warming_model,
+            self.preheat_target_for(PRESET_COMFORT),
+            self.snapshot.current_temp,
+            self.outdoor_temperature(),
+            safety_factor=float(self.const("safety_factor")) * self.learned_safety_factor_multiplier(),
+            max_preheat_min=float(self.const("max_preheat_min")),
+            min_runs=int(self.const("min_learning_runs")),
+            default_rate=float(self.const("default_rate")),
+            rate_min=float(self.const("rate_min")),
+            rate_max=float(self.const("rate_max")),
+            early_min_runs=int(self.const("early_rate_min_runs")),
+        )
 
     def _plan_preheat(self, now: datetime) -> PreheatPlan | None:
         block = self.schedule_model.next_warm_by(now, self.tz)
