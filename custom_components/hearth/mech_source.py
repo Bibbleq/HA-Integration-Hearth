@@ -19,8 +19,10 @@ from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UN
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import EventStateChangedData, async_track_point_in_utc_time, async_track_state_change_event
+from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     CONF_SCHEDULE_SOURCE,
@@ -34,9 +36,12 @@ from .const import (
     ISSUE_SHARED_SOURCE,
     ISSUE_SOURCE_ENABLED,
     ISSUE_UNSUPPORTED_ACTION,
+    STORAGE_KEY_ROOM,
+    STORAGE_VERSION,
+    SUBENTRY_PROFILE,
     SWITCH_SCHEDULE,
 )
-from .core.profile import profile_only_ids
+from .core.profile import handback_ids, profile_by_id, profile_from_data, profile_only_ids
 from .core.schedule import Schedule, ScheduleError, parse_time
 from .core.schedule_source import SOURCE_SCHEDULER, effective_schedule_source, normalise_schedule_source
 from .core.scheduler_source import Issue, SourceInput, derive_schedule
@@ -499,9 +504,12 @@ class SchedulerSourceMixin:
         """
         only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
         remembered = set(self.profile_found_on())
+        handed = set(self.profile_handed())  # on because Hearth handed them back with their profile selected, not found on
         found = []
         for entity_id in ids:
             if entity_id not in only:
+                continue
+            if entity_id in handed and entity_id not in remembered:
                 continue
             state = self.hass.states.get(entity_id)
             if entity_id in remembered or (state is not None and state.state == STATE_ON):
@@ -514,6 +522,7 @@ class SchedulerSourceMixin:
         came_on = [e for e in ids if (state := self.hass.states.get(e)) is not None and state.state == STATE_ON]
         if not await self._call_sources("turn_off", ids):
             return  # retried on the next evaluation
+        self.profile_note_handed([])
         only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
         self._took_over = True
         self._managed_ids = set(ids)
@@ -550,12 +559,16 @@ class SchedulerSourceMixin:
         # What Hearth switched off, not what the options say now: a room moved to `explicit`, or one whose Scheduler
         # entities were changed, is reloaded with the new options already saved when it hands back.
         taken = list(self._taken_ids)
+        # Owner ruling 2026-12-07: the room is handed back to whatever it was running. With a profile selected that is the
+        # profile's schedules (the room's own stay off); with Normal it is `taken`, as always.
+        back = handback_ids(taken, self._managed_in_order(), self.active_profile)
         self._taken_ids = []
         self._managed_ids = set()
-        await self._call_sources("turn_on", taken)
+        await self._call_sources("turn_on", back)
         self.profile_remember_found_on([])
+        self.profile_note_handed([e for e in back if e not in taken])
         self._set_issue(ISSUE_SOURCE_ENABLED, None)
-        self._diagnostic("scheduler_handback", f"Handed the room back to {', '.join(taken)} ({reason})")
+        self._diagnostic("scheduler_handback", f"Handed the room back to {', '.join(back)} ({reason})")
 
     # ------------------------------------------------------------- "two brains" check
 
@@ -646,11 +659,38 @@ class SchedulerSourceMixin:
         }
 
 
+async def _selected_profile_on_removal(hass: HomeAssistant, entry: ConfigEntry):
+    """The profile the removed room had selected, read from its store (the room is gone), or None for Normal."""
+    store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY_ROOM}.{slugify(entry.data[CONF_VTHERM])}")
+    try:
+        data = await store.async_load() or {}
+    except Exception:  # noqa: BLE001 - an unreadable store reads as Normal
+        return None
+    prof = (data.get("mechanisms") or {}).get("profile")
+    selected = prof.get("selected") if isinstance(prof, dict) else None
+    profiles = [
+        profile_from_data(sub.subentry_id, sub.title, sub.data) for sub in entry.subentries.values() if sub.subentry_type == SUBENTRY_PROFILE
+    ]
+    return profile_by_id(profiles, selected)
+
+
+def _drives_another_climate(hass: HomeAssistant, entry: ConfigEntry, entity_id: str) -> bool:
+    state = hass.states.get(entity_id)
+    targets = state.attributes.get("entities") if state is not None else None
+    return isinstance(targets, list) and any(str(t).startswith("climate.") and t != entry.data.get(CONF_VTHERM) for t in targets)
+
+
 async def async_remove_source_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Entry removed: switch the source schedules back on (Hearth is gone) and clear its repairs."""
+    """Entry removed: switch the schedules the room was running back on (Hearth is gone) and clear its repairs.
+
+    Owner ruling 2026-12-07: with a profile selected that is the profile's schedules, not the room's own. A profile
+    schedule that also drives another climate entity is left to the unload's hand-back, which knew whether Hearth held it off.
+    """
     raw = entry.options.get(CONF_SCHEDULER_ENTITIES) or []
     if normalise_schedule_source(entry.options.get(CONF_SCHEDULE_SOURCE)) != SOURCE_SCHEDULER:
         raw = []  # `explicit`: Hearth never switched these, so there is nothing to give back
+    elif (profile := await _selected_profile_on_removal(hass, entry)) is not None:
+        raw = [e for e in profile.schedules if not _drives_another_climate(hass, entry, e)]
     for entity_id in dict.fromkeys(str(e) for e in raw if e):
         if hass.states.get(entity_id) is None:
             continue
