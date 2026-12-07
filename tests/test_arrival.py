@@ -22,6 +22,7 @@ from .test_profiles import live_room as scheduler_room
 from .test_profiles import preset_calls
 from .test_schedule import opts, tick
 from .test_scheduler_source import WEEKDAY_ID, WEEKEND_ID, env  # noqa: F401  (env is a fixture)
+from .test_startup import initialising
 
 NEXT = "sensor.hearth_living_room_next_block"
 DORMANT = "binary_sensor.hearth_living_room_dormant"
@@ -423,6 +424,34 @@ async def test_a_restart_mid_arrival_with_a_scheduler_source_puts_the_latch_back
     await hass.async_block_till_done()
     await tick(hass, freezer, local(today, 21, 1))
     assert preset_calls(services)[-1] == "eco" and room.arrival_latch is None  # and it still lets go and restores
+
+
+async def test_a_restart_mid_arrival_with_the_vtherm_not_ready_puts_the_latch_back_when_it_returns(
+    hass: HomeAssistant, hass_storage, env, services, hvac, freezer
+) -> None:
+    room = await scheduler_room(hass, hass_storage, env, freezer, settings={"preheat": True, "adaptive": False})
+    entry = room.entry
+    today = dt_util.start_of_local_day()
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    await expect(hass, eta_minutes=480)
+    await tick(hass, freezer, local(today, 18, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert preset_calls(services) == ["comfort"]
+    initialising(hass)  # the VTherm reloads with the room, so the Scheduler's slot on hand-back reaches nothing
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.arrival_latch is not None and preset_calls(services) == ["comfort"]  # nothing written to a VTherm that is not ready
+    freezer.tick(timedelta(milliseconds=300))
+    set_vtherm(hass, preset="eco", current=19.0, target=15.0, outdoor=5.0)  # it comes back on the Scheduler's preset, with no user
+    await hass.async_block_till_done()
+    await hass.async_block_till_done()
+    assert room.arrival_latch is not None and not room.standdown_active
+    after = preset_calls(services)[1:]
+    assert after and set(after) == {"comfort"}
 
 
 async def test_an_arrival_latch_is_put_back_after_a_scheduler_slot_writes_over_it(
