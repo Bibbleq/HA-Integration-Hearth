@@ -210,6 +210,8 @@ class ArrivalMixin(HoldMixin):
         paused = self.dormant_reason == DORMANT_PAUSED
         targeted = self.arrival_targeted(arrival)
         self.arrival_plan = None
+        if arrival is None:
+            self.arr.pop("overridden", None)  # a person's change only counts against the arrival it was made during
         if targeted and arrival is not None:
             self.arr["last_eta"] = arrival.eta.isoformat()
             self._global().ensure_arrival_timer()
@@ -220,6 +222,8 @@ class ArrivalMixin(HoldMixin):
             return
         if self.arr.get("done_for") == arrival.set_at.isoformat():
             return  # this request already ended for the room (a person took over, or it was put back)
+        if self.arr.get("overridden"):
+            return  # a person took the room over while this arrival was live: the ETA being re-sent does not start it again
         if not self._arrival_enabled:
             return
         plan = self._plan_arrival(arrival)
@@ -319,6 +323,8 @@ class ArrivalMixin(HoldMixin):
         arrival = self._global().arrival
         if arrival is not None:
             self.arr["done_for"] = arrival.set_at.isoformat()
+        if reason == "override":
+            self.arr["overridden"] = True  # kept until the arrival ends (no arrival live: see _evaluate_arrival), not just for this call's set_at
         self.sched.pop("applied_key", None)
         self.sched["preheat_changed_at"] = now.isoformat()
         self._mark_settle("preheat", now)

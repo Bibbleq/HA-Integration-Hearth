@@ -920,7 +920,9 @@ one event with `room: null` and `last: true` when the arrival ends with no room 
 own away rules. Deep setback stays the single owner of the eco decision.
 
 The global kill switch, a room's schedule or preheat switch turned off, observe on, a person's change, or any dormancy
-other than `paused` ends the latch without restoring. The arrival itself is held by the global state and persisted, so a
+other than `paused` ends the latch without restoring. A person's change holds for as long as that arrival is live: an
+ETA sensor that calls `expect_arrival` again (a new request, same arrival) does not start the room over their change.
+The room forgets it when the arrival ends (expired, cancelled or the pause over), so the next arrival is a fresh one. The arrival itself is held by the global state and persisted, so a
 restart carries on and a reload does not write twice.
 
 ## D72. Arrival warm-ups feed the warming rate
