@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (494 tests at 0.7.5: 254 pure-core, 240 HA-level) | green on CI |
+| pytest (760 tests at 0.8.0: 328 pure-core, 432 HA-level) | green on CI |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,6 +100,113 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **0.8.0**: arrival preheat, holds, room profiles, time-to-comfort sensors and the schedule source option (D69 to D75, D78 to D80).
+  - Time-to-comfort sensors (D69): `sensor.hearth_<room>_time_to_comfort` per room and `sensor.hearth_time_to_comfort_max`
+    for the house. Calculation in `core.preheat.time_to_comfort`; kept up to date while the house is paused.
+  - Parent context on every service call (D74): one helper, `hearth_call.async_call_service`; Hearth's own override
+    classification (D47) is unchanged.
+  - `schedule_source` room option (D75): `scheduler` (default, what existing rooms read as) or `explicit`. A
+    scheduler-to-explicit change hands the Scheduler schedules back from the list Hearth took over.
+  - Expected arrival (D70 to D73): `hearth.expect_arrival` / `hearth.cancel_arrival`; per-room `arrival_hold_min`
+    option (default 60); `binary_sensor.hearth_arrival_expected`; `arrival_eta`, `arrival_start`, `arrival_latched` on
+    `next_block`; `arrival_preheat` on the dormant sensor; `hearth_arrival_expired` (`last: true` on the final room).
+    D46 is amended: a room with an arrival latch keeps it when the pause ends. Planning in `core.arrival`, glue in
+    `mech_arrival.py`.
+  - Holds and the missed block (D79, D80): `hearth.hold` / `hearth.clear_hold`, `hearth_hold_ended`, `hold` and
+    `missed_block` on `next_block`. Planning in `core.hold` and `core.missed`, glue in `mech_hold.py`.
+  - Verify on the live system:
+    1. `sensor.hearth_<room>_time_to_comfort` reads a sane number for each room (compare with `sensor.hearth_<room>_warming_rate`
+       and the room's deficit), and `sensor.hearth_time_to_comfort_max` names the slowest live room. Turn the pause on
+       and check both keep moving as the rooms cool.
+    2. A Hearth write shows a context with a `parent_id` in the logbook / event data (for instance a preset change
+       made at a block boundary), and the following VTherm state change is not read as an override.
+    3. Open the room options: *Schedule source* is *Scheduler schedules* for every existing room, and saving the form
+       unchanged changes no option.
+    4. Pause the house, call `hearth.expect_arrival` with an ETA a few hours out and check each room's `arrival_start`
+       differs by its own lead, then wait for one room to start: preset set, `arrival preheat since HH:MM` on
+       `next_block`, `binary_sensor.hearth_arrival_expected` on. Unpause and check the room keeps its preset.
+    5. Call `hearth.cancel_arrival` and check started rooms return to eco and `hearth_arrival_expired` fires with
+       `last: true` once.
+    6. `hearth.hold` on one room for 30 minutes in a paused house: preset written, `hold` attribute set; wait for
+       the end and check it goes back and `hearth_hold_ended` fires.
+    7. Save the room options form unchanged: `arrival_hold_min` reads 60 and nothing else changes.
+
+  - Room profiles (D78): one config subentry per profile on the room's entry (name, Scheduler schedules, optional night
+    temperature, learn from manual changes and forecast skip, both off by default), switched by
+    `select.hearth_<room>_profile`. The room follows the selected profile's schedules (`source_ids`), keeps every
+    schedule it knows switched off, hands a profile-only schedule back on only if it found it on, writes the night
+    temperature to eco and restores it only if unchanged (D61), and learns and skips only if the profile says so. The
+    three Scheduler checks run for every profile and raise repairs (`profile_day_conflict`, `profile_shared_source`,
+    `profile_unsupported_action`). New: `mech_profile.py`, `core/profile.py`, `select.py`.
+  - Verify on the live system (profiles):
+    1. On the Office entry add a *Guests* profile (`switch.schedule_office_guests`, night temperature 18, learning off).
+       The form saves and the room reloads once; `select.hearth_office_profile` offers *Normal* and *Guests*.
+    2. With the room live, `switch.schedule_office_guests` is off after the reload (Hearth keeps it off). Select *Guests*:
+       the Office applies the guests schedule's current block, eco becomes 18, and the weekday and weekend schedules are
+       still off. Select *Normal*: eco returns to its old value and the normal block is applied.
+    3. Turn a schedule on by hand while Hearth drives the room: it is switched off again within seconds.
+    4. Restart Home Assistant with *Guests* selected: the select still reads *Guests* and the room follows its schedule.
+    5. Unload the Hearth entry: the weekday and weekend schedules come back on and the guests schedule stays off.
+
+  - Review fixes on the 0.8 branch (no version bump):
+    - A profile that ends while the cold-morning setback is active now gives eco back: the night temperature is judged on
+      eco as it was before the setback raised it, so the setback is ended first and eco returns to the normal value
+      instead of staying at the profile's (`mech_profile._reconcile_night`; D78).
+    - The night temperature goes back when the profile ends in a paused house, as the spec says, not when somebody comes
+      home; a profile still on writes nothing to a paused room (D78).
+    - A room that takes over after a reload no longer stays on the Scheduler's preset: the unloaded room's hand-back
+      switches the normal schedules on and the Scheduler fires its slot, so a source found on at take-over forgets the
+      applied block and the profile's block (or the hold or arrival under it) is put back (`mech_source._take_over`; D48).
+    - A started hold or arrival latch is put back when the Scheduler or a VTherm restore writes over it, not just the
+      schedule's own block: `request_reapply` now also asks the driver (`mech_hold._reassert_driven_preset`). A person's
+      change still ends the hold or latch and is not fought (D47). Tests: `FakeScheduler.fire_on_enable` plays the real
+      Scheduler firing its slot when switched on.
+    - A re-sent ETA no longer starts the arrival preheat again over a person's change: the room remembers the override for
+      as long as the arrival is live (`mech_arrival._drop_arrival_latch`, `_evaluate_arrival`; D71).
+    - A started hold replaced by one that has not started yet, then cleared or run out in a paused house, now puts the room
+      back and fires `hearth_arrival_expired`: the waiting hold carries the preset the room is still on
+      (`mech_hold.async_service_hold`, `_end_hold`; D79).
+    - Expiry or cancel of an arrival latch or a hold while the VTherm is unavailable or not ready no longer forgets it without
+      restoring: it is kept, marked `ending` (persisted), and put back with its event once the VTherm is back
+      (`mech_arrival._defer_put_back`, `mech_hold._end_hold`; D66, D71, D79).
+    - The recorded target is now put back as well as the preset: a room found on a manual temperature (preset `none`) gets
+      `none` and then `climate.set_temperature` to that target when an arrival or a hold ends (`mech_arrival._restore_driven`,
+      `vtherm.set_temperature`, `room.async_set_target`); the VTherm following that write is not read as an override. A room
+      found with no preset attribute is logged at debug (D71).
+    - A hold that starts during an active forecast skip ends the skip, so the room is not left on the hold's preset when the
+      hold ends and the skip's own end does not write the block's preset over an eco hold (`mech_hold._start_hold`; D79).
+    - Tests strengthened: `test_a_hold_is_never_learnt_from` now runs in a live room with automations counted as people, so only
+      Hearth recognising its own write explains the absence of a ledger entry; the restart mid-arrival and mid-hold cases now
+      also run with a Scheduler source that fires its slot on hand-back, and with the VTherm not ready at the reload.
+    - The profile subentry's Edit button now has a label (`config_subentries.profile.initiate_flow.reconfigure`, a key Home
+      Assistant's schema supports, as core integrations such as Anthropic use it), in `strings.json` and `translations/en.json`.
+  - Owner rulings (2026-12-07), no version bump:
+    1. **Disabling or removing a room puts the profile's night temperature back** (D78, replaces "unload never restores
+       eco"). Home Assistant sets `entry.disabled_by` before it unloads a disabled entry (`config_entries.async_set_disabled_by`
+       then `async_reload`), so `__init__.async_unload_entry` passes `restore_night` to `HearthRoom.async_unload`; a removal
+       unloads exactly like a reload and only afterwards, once the entry is deleted, calls `async_remove_entry`, so
+       `room.async_restore_night_on_removal` builds a short-lived room from the saved store there. Both use
+       `mech_profile.async_restore_night_on_leaving` (the `_reconcile_night` rule, setback ended first, dormancy ignored). A
+       reload, options or subentry change and a Home Assistant stop do not restore. Eco unavailable at that moment: nothing is
+       written and the record is kept in the store, so it goes back when the room next loads.
+    2. **Hand-back hands back what the room was running** (D78). `mech_source._hand_back` uses `core.profile.handback_ids`:
+       with a profile selected, the selected profile's schedules go on (only those Hearth holds off) and the room's own stay
+       off; with Normal, unchanged. The handed-back ones are remembered (`profile.handed`) so a later take-over does not read
+       them as found on. `async_remove_source_entry` does the same for a removed room. The reload test with `FakeScheduler`
+       `fires` still ends on the profile's block (it now fires the profile's schedule).
+    3. **Arrival turning an off thermostat on is a per-room option, default off** (`arrival_turn_on`, D70, D73). Off: the
+       room is skipped and listed in the new `rooms_skipped` attribute (`core.arrival.off_thermostat_gate`,
+       `mech_arrival._evaluate_arrival`, `binary_sensor.py`). `hearth.hold` shared the code that turned the thermostat on, so it
+       follows the same option: in a paused house a hold on an off thermostat waits until somebody turns it on.
+    4. **An open window ending an arrival warm-up is a per-room option, default off** (`arrival_window_ends`, D71).
+       On: the latch ends and the room is put back as found (`reason: window`); it does not restart for the same arrival
+       (`done_for`), and `overridden` is not set. Unavailable or not-ready VTherm never ends it (`core.arrival.window_ends_warmup`).
+    5. **A person's change cancels a waiting hold** (D79, `core.hold.change_ends_hold`, `mech_arrival._on_driver_external_change`):
+       `hearth_hold_ended` reason `override`; an automation's change does not.
+    Existing tests changed: the two arrival tests and one hold test that turn an off thermostat on now set
+    `arrival_turn_on` (the default changed); the profile reload test now fires the profile's schedule, since that is what
+    the hand-back switches on; the options "preserves every existing option" test gained the two new options. New tests:
+    `tests/core` (arrival, hold, profile) and the HA-level files for arrivals, holds, profiles and the options form.
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

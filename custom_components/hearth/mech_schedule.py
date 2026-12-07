@@ -18,13 +18,15 @@ from .const import (
     CONF_WORKDAY,
     DORMANT_TRANSIENT,
     DORMANT_WINDOW,
+    PRESET_COMFORT,
     PRESET_ECO,
     SWITCH_PREHEAT,
     SWITCH_SCHEDULE,
 )
 from .core.forecast import SUNNY_CONDITIONS
-from .core.preheat import HeatingRun, WarmingModel, lead_minutes, preheat_start, warming_rate
+from .core.preheat import HeatingRun, TimeToComfort, WarmingModel, lead_minutes, preheat_start, time_to_comfort, warming_rate
 from .core.schedule import BlockInstance, Schedule, ScheduleError
+from .hearth_call import async_call_service
 from .mech_learning import STANDDOWN_TIMED_PRESET
 
 _LOGGER = logging.getLogger(__name__)
@@ -115,6 +117,27 @@ class ScheduleMixin:
             value = self.comfort.quantised
         return value
 
+    def time_to_comfort(self) -> TimeToComfort | None:
+        """D69: how long the room would take to reach its comfort target now, from its own warming rate and uncapped.
+
+        Reads only the latest snapshot and the learnt model, writes nothing, and does not care whether the room is
+        dormant or the house is paused: that is what an automation outside Hearth wants to know while nobody is home.
+        None when the comfort target or the room temperature is unknown.
+        """
+        return time_to_comfort(
+            self.warming_model,
+            self.preheat_target_for(PRESET_COMFORT),
+            self.snapshot.current_temp,
+            self.outdoor_temperature(),
+            safety_factor=float(self.const("safety_factor")) * self.learned_safety_factor_multiplier(),
+            max_preheat_min=float(self.const("max_preheat_min")),
+            min_runs=int(self.const("min_learning_runs")),
+            default_rate=float(self.const("default_rate")),
+            rate_min=float(self.const("rate_min")),
+            rate_max=float(self.const("rate_max")),
+            early_min_runs=int(self.const("early_rate_min_runs")),
+        )
+
     def _plan_preheat(self, now: datetime) -> PreheatPlan | None:
         block = self.schedule_model.next_warm_by(now, self.tz)
         if block is None:
@@ -125,14 +148,9 @@ class ScheduleMixin:
         current = self.snapshot.current_temp
         if target is None or current is None:
             return None
-        discount = 0.0
-        if self.option(CONF_SOLAR_GAIN) and self.forecast_condition_for(dt_util.as_local(block.start).date()) in SUNNY_CONDITIONS:
-            discount = float(self.const("solar_gain_discount"))
+        discount, t_out = self._preheat_adjustments(block.start)
         target -= discount
         deficit = target - current
-        t_out = self.forecast_cache().temperature_at(block.start - timedelta(hours=1))
-        if t_out is None:
-            t_out = self.outdoor_temperature()
         rate, learned = warming_rate(
             self.warming_model,
             target,
@@ -146,6 +164,17 @@ class ScheduleMixin:
         safety = float(self.const("safety_factor")) * self.learned_safety_factor_multiplier()
         lead = lead_minutes(deficit, rate, safety_factor=safety, max_preheat_min=float(self.const("max_preheat_min")))
         return PreheatPlan(block, target, deficit, rate, learned, lead, preheat_start(block.start, lead), t_out, discount)
+
+    def _preheat_adjustments(self, warm_by: datetime) -> tuple[float, float | None]:
+        """The solar-gain discount and the outdoor temperature to plan a warm-up that must finish at `warm_by` with
+        (shared by the preheat plan, an arrival's plan and a hold's lead)."""
+        discount = 0.0
+        if self.option(CONF_SOLAR_GAIN) and self.forecast_condition_for(dt_util.as_local(warm_by).date()) in SUNNY_CONDITIONS:
+            discount = float(self.const("solar_gain_discount"))
+        t_out = self.forecast_cache().temperature_at(warm_by - timedelta(hours=1))
+        if t_out is None:
+            t_out = self.outdoor_temperature()
+        return discount, t_out
 
     # ------------------------------------------------------------- evaluation
 
@@ -168,8 +197,8 @@ class ScheduleMixin:
             if key in cache:
                 continue
             try:
-                response = await self.hass.services.async_call(
-                    "workday", "check_date", {"entity_id": entity_id, "check_date": key}, blocking=True, return_response=True
+                response = await async_call_service(
+                    self.hass, "workday", "check_date", {"entity_id": entity_id, "check_date": key}, blocking=True, return_response=True
                 )
                 cache[key] = bool((response or {})[entity_id]["workday"])
             except Exception as err:  # noqa: BLE001 - a missing or broken workday sensor must not stop the schedule
@@ -191,6 +220,14 @@ class ScheduleMixin:
         current = self.current_block(now)
         desired = current
         reason = "schedule"
+        if self.driving:
+            # D71, D79: an arrival's latch or a hold has the room. Its blocks are skipped; the room goes back to
+            # whatever is current when it lets go (which forgets the applied block).
+            if self.preheat_latched:
+                self._end_preheat_latch(now, "arrival_or_hold")
+            self._freeze_preheat_plan()
+            self._arm_schedule_timer(now)
+            return
         if (latched := self._update_preheat_latch(now)) is not None:
             desired = latched
             reason = "preheat"
@@ -377,7 +414,7 @@ class ScheduleMixin:
             if (
                 snap.heating
                 and snap.preset in self.affected_presets
-                and not self.dormant
+                and not self._learn_dormant
                 and not self.standdown_active
                 and snap.current_temp is not None
                 and snap.target_temp is not None
@@ -388,7 +425,7 @@ class ScheduleMixin:
             return
         if self.dormant and self.dormant_reason in DORMANT_TRANSIENT:
             return  # D66: the VTherm is reloading or unreachable; the run waits for it
-        if self.dormant:
+        if self._learn_dormant:
             run.taint(self.dormant_reason or "dormant")
         elif self.standdown_active:
             run.taint("standdown")
@@ -437,7 +474,7 @@ class ScheduleMixin:
         if sources := self.source_ids:
             raise ServiceValidationError(
                 f"{self.room_name} is driven by Scheduler entities ({', '.join(sources)}). "
-                "Clear the Scheduler entities option in the room settings to use an explicit schedule."
+                "Set the schedule source to explicit in the room settings to use an explicit schedule."
             )
         try:
             parsed = Schedule.parse(schedule)

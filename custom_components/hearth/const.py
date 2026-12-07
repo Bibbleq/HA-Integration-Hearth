@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from .core.schedule_source import DEFAULT_SCHEDULE_SOURCE, SCHEDULE_SOURCES, SOURCE_EXPLICIT, SOURCE_NONE, SOURCE_SCHEDULER
 from .core.scheduler_source import (
     ISSUE_DAY_CONFLICT,
     ISSUE_SHARED_SOURCE,
@@ -21,6 +22,11 @@ from .core.scheduler_source import (
 )
 
 __all__ = [
+    "DEFAULT_SCHEDULE_SOURCE",
+    "SCHEDULE_SOURCES",
+    "SOURCE_EXPLICIT",
+    "SOURCE_NONE",
+    "SOURCE_SCHEDULER",
     "ISSUE_DAY_CONFLICT",
     "ISSUE_SHARED_SOURCE",
     "ISSUE_SOURCE_ENABLED",
@@ -55,6 +61,10 @@ CONF_WORKDAY: Final = "workday_entity_id"
 CONF_SCHEDULER_ENTITIES: Final = "scheduler_entity_ids"
 CONF_WARM_BY_PRESETS: Final = "warm_by_presets"
 CONF_SKIPPABLE_FIRST_MORNING: Final = "skippable_first_morning"
+CONF_SCHEDULE_SOURCE: Final = "schedule_source"  # D75: which schedule tool the room follows (SCHEDULE_SOURCES)
+CONF_ARRIVAL_HOLD_MIN: Final = "arrival_hold_min"  # D71: minutes a started room stays warm past the latest ETA when nobody arrives
+CONF_ARRIVAL_TURN_ON: Final = "arrival_turn_on"  # D70 (owner ruling 2026-12-07): an arrival or a hold may turn an off thermostat on
+CONF_ARRIVAL_WINDOW_ENDS: Final = "arrival_window_ends"  # D71 (owner ruling 2026-12-07): an open window ends the room's arrival warm-up
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"
@@ -79,6 +89,10 @@ TIER2_DEFAULTS: Final = {
     CONF_BEDTIME_DECISION_TIME: "21:30",
     CONF_WARM_BY_PRESETS: [PRESET_COMFORT, PRESET_BOOST],
     CONF_SKIPPABLE_FIRST_MORNING: True,
+    CONF_SCHEDULE_SOURCE: DEFAULT_SCHEDULE_SOURCE,
+    CONF_ARRIVAL_HOLD_MIN: 60,
+    CONF_ARRIVAL_TURN_ON: False,
+    CONF_ARRIVAL_WINDOW_ENDS: False,
 }
 
 # ------------------------------------------------------------- Tier 1 entity defaults
@@ -263,3 +277,18 @@ SERVICE_UNDO_RESET: Final = "undo_reset"
 SERVICE_REFRESH_FORECAST: Final = "refresh_forecast"
 SERVICE_RECOMPUTE: Final = "recompute"
 SERVICE_BOOST: Final = "boost"
+SERVICE_EXPECT_ARRIVAL: Final = "expect_arrival"  # D70
+SERVICE_CANCEL_ARRIVAL: Final = "cancel_arrival"
+SERVICE_HOLD: Final = "hold"  # D79
+SERVICE_CLEAR_HOLD: Final = "clear_hold"
+
+EVENT_ARRIVAL_EXPIRED: Final = f"{DOMAIN}_arrival_expired"  # D71: nobody came (or the arrival was cancelled) and the room went back
+EVENT_HOLD_ENDED: Final = f"{DOMAIN}_hold_ended"  # D79
+
+# ------------------------------------------------------------- room profiles (D78)
+SUBENTRY_PROFILE: Final = "profile"
+CONF_PROFILE_NAME: Final = "name"
+CONF_PROFILE_SCHEDULES: Final = "schedules"
+CONF_PROFILE_NIGHT_TEMP: Final = "night_temperature"
+CONF_PROFILE_LEARNING: Final = "learn_from_manual_changes"
+CONF_PROFILE_SKIP: Final = "forecast_skip"

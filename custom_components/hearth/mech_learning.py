@@ -34,6 +34,7 @@ from .core.override import (
     qualifies,
     standdown_until,
 )
+from .hearth_call import async_call_service
 from .vtherm import snapshot_from_state
 
 _LOGGER = logging.getLogger(__name__)
@@ -198,6 +199,8 @@ class LearningMixin:
                 # the preset's own temperature carries their context and is theirs (D67).
                 self._ignore_override(now, "temp", "vtherm_reapply")
                 return
+            if self.write_log.made_by_us(self.vtherm.entity_id, new_target, now, window):
+                return  # the manual setpoint Hearth put back when an arrival or a hold ended
             number_entity = None
             for preset in (new_preset,) if new_preset else ():
                 number_entity = self.vtherm.preset_number_entity(preset)
@@ -290,6 +293,7 @@ class LearningMixin:
             }
             self._arm_coalesce_timer()
         self._handle_override(now, kind, old_preset, new_preset, magnitude, origin)
+        self._on_driver_external_change(now, origin)  # D71, D79: a person's change ends an arrival preheat or a hold
 
     # ------------------------------------------------------------- stepped changes (D67)
 
@@ -428,7 +432,7 @@ class LearningMixin:
     ) -> None:
         if not self.enabled(SWITCH_LEARNING):
             return
-        if self.dormant:
+        if self.dormant and not (origin == ORIGIN_HUMAN and self.paused_driving):
             self._ignore_override(now, kind, "dormant")
             return
         affected = tuple(self.affected_presets)
@@ -439,6 +443,10 @@ class LearningMixin:
         if origin != ORIGIN_HUMAN:
             # D47: Hearth stays out of the automation's way but does not learn from it
             self._ignore_override(now, kind, "automation")
+            return
+        if not self.profile_learns:
+            # D78: a profile that does not learn (guests turning the dial) still stands Hearth down, and teaches it nothing
+            self._ignore_override(now, kind, "profile")
             return
         self._record_override(now, kind, old_preset, new_preset, magnitude)
 
@@ -470,14 +478,19 @@ class LearningMixin:
         last_q = self.ledger.last_entry_at()
         schedule_on = self.enabled("schedule") and not self.schedule_model.is_empty
         recent_wb = self.schedule_model.recent_warm_by(now, self.tz, timedelta(hours=6)) if schedule_on else None
+        since_eta = self.arrival_minutes_since_eta(now)
+        if since_eta is not None and since_eta <= 360 and (recent_wb is None or since_eta < (now - recent_wb.start).total_seconds() / 60):
+            recent_wb_minutes = since_eta  # D72: an expected arrival counts as a warm-by time for attributing a bump
+        else:
+            recent_wb_minutes = ((now - recent_wb.start).total_seconds() / 60) if recent_wb else None
         return OverrideContext(
-            dormant=self.dormant,
+            dormant=self.dormant and not self.paused_driving,
             forecast_stale=not self.forecast_fresh(now),
             active_preset=active_preset,
             affected_presets=tuple(self.affected_presets),
             skip_state=self.skip.get("status", "idle"),
             skip_ended_minutes_ago=self.skip_ended_minutes_ago,
-            minutes_since_warm_by=((now - recent_wb.start).total_seconds() / 60) if recent_wb else None,
+            minutes_since_warm_by=recent_wb_minutes,
             t_rm=self.running_mean.t_rm,
             t_ref=float(self.const("t_ref")),
             cold_rm_margin=float(self.const("slope_error_cold_margin")),
@@ -557,6 +570,9 @@ class LearningMixin:
             return
         if self.dormant:
             self._ignore_override(now, "boost", "dormant")
+            return
+        if not self.profile_learns:
+            self._ignore_override(now, "boost", "profile")  # D78: the stand-down above stands; no boost event, no hint
             return
         self._record_boost(now, timed.get("original_preset") or old_preset, wanted)
 
@@ -659,7 +675,8 @@ class LearningMixin:
                 temperature = None
         self._pending_boost = {"at": now, "source": source, "temperature": temperature, "restore": restore}
         try:
-            await self.hass.services.async_call(
+            await async_call_service(
+                self.hass,
                 "versatile_thermostat",
                 "set_timed_preset",
                 {"entity_id": self.vtherm.entity_id, "preset": PRESET_BOOST, "duration_minutes": max(1, round(minutes))},

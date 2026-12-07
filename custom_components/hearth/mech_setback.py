@@ -115,20 +115,23 @@ class SetbackMixin:
         elif not self.enabled(SWITCH_SETBACK):
             await self._restore_setback(now, "disabled")
 
-    async def _restore_setback(self, now: datetime, reason: str) -> None:
+    async def _restore_setback(self, now: datetime, reason: str) -> bool:
+        """End the setback. True when it wrote the eco number back (False: someone changed eco since, or the write failed)."""
         sb = self.setback
+        wrote = False
         current = self.vtherm.preset_temp(PRESET_ECO)
         eco_base = sb.get("eco_base")
         eco_target = sb.get("eco_target")
         if current is not None and eco_base is not None and eco_target is not None and abs(current - float(eco_target)) < 0.01:
             lo = min(float(eco_base), self.eco_ceiling())
-            await self.async_write_preset_temp(
+            wrote = await self.async_write_preset_temp(
                 PRESET_ECO, float(eco_base), lo, max(lo, float(eco_target)), now, f"setback_restore_{reason}"
             )
         else:
             reason = f"{reason}_left_as_is"  # someone changed eco since; leave theirs
         sb.update({"active": False, "restored_at": now.isoformat(), "restore_reason": reason})
         self._diagnostic("setback_end", f"Setback restored: {reason}")
+        return wrote
 
     @property
     def setback_status(self) -> str:

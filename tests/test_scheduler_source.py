@@ -81,6 +81,7 @@ class FakeScheduler:
         self.calls: list[tuple[str, str]] = []
         self.entities: set[str] = set()
         self.stuck: set[str] = set()  # sources that ignore turn_off, to play a switch call that keeps failing
+        self.fires: dict[str, dict] = {}  # entity -> the VTherm attributes its current slot writes the moment it is switched on (D48)
         hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call)
 
     def add(self, entity_id: str, attrs: dict, state: str = "on") -> None:
@@ -97,6 +98,11 @@ class FakeScheduler:
     def set_state(self, entity_id: str, state: str) -> None:
         self.hass.states.async_set(entity_id, state, self.hass.states.get(entity_id).attributes)
 
+    def fire_on_enable(self, entity_id: str, **vtherm) -> None:
+        """Play the real Scheduler: when this schedule is switched on (by Hearth handing the room back, or by an automation)
+        it applies its current slot at once, which is `set_vtherm(**vtherm)` with no user, as the Scheduler's service call is."""
+        self.fires[entity_id] = vtherm
+
     @callback
     def _on_call(self, event: Event) -> None:
         data = event.data
@@ -108,7 +114,10 @@ class FakeScheduler:
                 self.calls.append((data["service"], entity_id))
                 if data["service"] == "turn_off" and entity_id in self.stuck:
                     continue
+                was_on = self.hass.states.get(entity_id).state == "on"
                 self.set_state(entity_id, "on" if data["service"] == "turn_on" else "off")
+                if data["service"] == "turn_on" and not was_on and entity_id in self.fires:
+                    set_vtherm(self.hass, **self.fires[entity_id])
 
     def calls_for(self, service: str) -> list[str]:
         return [e for s, e in self.calls if s == service]

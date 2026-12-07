@@ -67,6 +67,7 @@ Then *Settings > Devices & services > Add integration > Hearth*. One Hearth room
 | `switch.hearth_<room>_preheat` | off | Phase 3: warm-by blocks start early (needs schedule on) |
 | `switch.hearth_<room>_override_learning` | off | Phase 4: record overrides in the ledger |
 | `switch.hearth_<room>_apply_learned_corrections` | off | Phase 4: apply bounded corrections from the ledger |
+| `select.hearth_<room>_profile` | Normal | Room profile (D78): `Normal` or one of the room's profiles. See [Room profiles](#room-profiles) |
 | `number.hearth_<room>_adaptive_slope` | 0.15 | C of comfort added per C the running mean is below 10 C (taken off per C above it, D65) |
 | `number.hearth_<room>_skip_threshold` | 18 C | Forecast high at or above which the morning heat is skipped |
 | `number.hearth_<room>_max_offset` | 1.5 C | Cap on the total adaptive offset |
@@ -79,6 +80,20 @@ affected presets, baseline boost temperature, solar-gain flag, skip decision / s
 times. The schedule (phase 3) is also stored here, edited via the `hearth.set_schedule` service, or taken from
 HA Scheduler entities instead (`scheduler_entity_ids`, `warm_by_presets`, `skippable_first_morning`; see
 [Using the Scheduler card as the schedule source](#using-the-scheduler-card-as-the-schedule-source)).
+
+**Schedule source** (`schedule_source`, D75) says where a room's weekly schedule comes from. *Scheduler schedules*
+(`scheduler`, the default, and what every room saved before the option existed reads as) follows the Scheduler
+entities picked in the same form; with none picked it follows the schedule stored with `hearth.set_schedule`, exactly
+as before. *Explicit* (`explicit`) follows the stored schedule only: any Scheduler schedules still picked are ignored
+(and handed back to Scheduler if Hearth had switched them off), and are kept in the options so you can switch back.
+
+**Arrival options** (per room, both off by default). *Arrival turns the thermostat on if it is off*
+(`arrival_turn_on`): off, an expected arrival leaves a room whose thermostat is off alone and lists it under
+`rooms_skipped`; on, Hearth turns the thermostat on to warm the room. `hearth.hold` in a paused house follows the same
+setting. *An open window ends an arrival warm-up* (`arrival_window_ends`): off, a started warm-up carries on through an
+open window; on, a window opening ends the room's warm-up and puts the room back as found. The stay-warm time
+(`arrival_hold_min`, default 60 minutes) is the third arrival option. See
+[Expecting somebody home](#expecting-somebody-home).
 
 **Tier 3, constants**: everything else lives in one `DEFAULTS` dict in `const.py`. Any key can be
 overridden from `configuration.yaml`:
@@ -110,6 +125,8 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 | `sensor.hearth_<room>_skip_preview` | Today until the decision time, then tomorrow: likely / unlikely / unknown, with the forecast basis |
 | `sensor.hearth_<room>_setback_status` | idle / active, with the coldest-morning forecast, eco base and target, restore time |
 | `sensor.hearth_<room>_warming_rate` | C/h at the current outdoor temperature, with model constants and run count |
+| `sensor.hearth_<room>_time_to_comfort` | Minutes the room would take to reach its comfort target from now, at its own learnt warming rate (D69). An uncapped estimate (preheat's `max_preheat_min` does not apply), rounded to whole minutes, 0 at or above target, unknown while the target or the room temperature is. Attributes: `target`, `deficit`, `rate`, `basis` (`fit` / `median` / `default`) and `capped_lead` (what preheat would use). Updates while the house is paused or the room is dormant, because it only reads |
+| `sensor.hearth_time_to_comfort_max` | The largest `time_to_comfort` of the rooms Hearth is driving (observing rooms are left out), with the room's name in the `room` attribute. Unknown when no room has a value. One for the house, on the *Hearth* device. For an outside automation: "how long would the house take", read while nobody is home |
 | `sensor.hearth_<room>_next_block` | Phase 3: "comfort by 06:30, preheat est. 05:52", then "comfort by 06:30, preheating since 05:52" once preheat has started (D62; attribute `preheat_running`). Attributes include `schedule_source` (`scheduler` / `explicit` / `none`), `source_entities`, `source_blocked_reason` and `derived_at` |
 | `sensor.hearth_<room>_stand_down` | none / until (local timestamp), with cause and the last external change |
 | `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply |
@@ -126,11 +143,15 @@ sensors carry `last_reset_at` and `last_reset_bucket` while a reset can still be
 | `hearth.override` | room, `duration` | Stand Hearth down deliberately ("heat normally for 3 h"). Ends an active skip and restores the preset. Works whether or not override learning is on |
 | `hearth.recompute` | room (optional), `force` | Force an adaptive recompute and write |
 | `hearth.refresh_forecast` | room (optional) | Fetch the forecast now |
-| `hearth.set_schedule` | room, `schedule` | Replace a room's warm-by schedule (phase 3). Refused for a room that takes its schedule from Scheduler entities |
+| `hearth.set_schedule` | room, `schedule` | Replace a room's warm-by schedule (phase 3). Refused for a room whose schedule source is Scheduler schedules with entities picked |
 | `hearth.reset_learning` | room, `bucket` (optional) | Clear the ledger, or one bucket (phase 4). `bucket: warming_rate` instead clears the learned warming rate and any run in progress, back to the 1.0 C/h default; do this after changing the VTherm's temperature sensor. An empty bucket never touches the warming rate. What is cleared is kept so `hearth.undo_reset` can bring it back |
 | `hearth.export_learning` | room (optional), `parts` (optional) | Return a room's learnt values as response data: `warming_rate`, `ledger`, `running_mean`. Name one room for its data directly, none for every room under `rooms`. Writes nothing to disk |
 | `hearth.import_learning` | room, `data`, `parts` (optional) | Replace a room's learnt values with data from `export_learning`. Everything is checked before anything is applied |
 | `hearth.undo_reset` | room | Put back what the last `reset_learning` cleared in that room |
+| `hearth.expect_arrival` | `eta_minutes` or `arrive_at`, `rooms`, `source`, `hold_minutes` (all optional but the ETA) | Somebody is on the way: rooms in a paused house warm up in time, each by its own lead. A second call replaces the first. See [Expecting somebody home](#expecting-somebody-home) |
+| `hearth.cancel_arrival` | none | End the expected arrival; rooms Hearth started go back to what it found |
+| `hearth.hold` | `rooms`, `preset`, `until` or `minutes`, `warm_by`, `reason` | Hold rooms on a preset until a time, even in a paused house. See [Holding rooms](#holding-rooms) |
+| `hearth.clear_hold` | `rooms` | End a hold early |
 
 `room` is either `entry_id` (config entry selector) or `vtherm_entity_id` (the climate entity the room drives).
 
@@ -289,6 +310,116 @@ Unpausing ends any stand-down (it is a fresh start) and applies the current sche
 schedule switch is on; a skip, setback or preheat starts only by its usual rules. Leaving other kinds of dormancy
 (a window closing, a presence change) is unchanged: whatever was set meanwhile stands until the next block.
 
+## Expecting somebody home
+
+While the house is paused Hearth writes nothing. `hearth.expect_arrival` lets one thing through: **preheat** for somebody
+who is on the way. Each room plans as if the pause ended at the ETA. If the block in force then is comfort or boost it
+warms by the ETA; if it is eco and a warm-by block follows, it plans that block as normal preheat would; if the
+schedule has nothing for that hour it does nothing (use a hold for a room wanted warm anyway). Every room has its own
+lead, so a cold bedroom starts earlier than a warm one.
+
+**A thermostat that is off** is left alone by default: the room is skipped (no call, no preset, nothing latched) and listed
+under `rooms_skipped` on `binary_sensor.hearth_arrival_expected`. If somebody turns the thermostat on while the arrival
+is still live, the room plans as normal from then. Switch on the room option *Arrival turns the thermostat on if it is
+off* (`arrival_turn_on`) and Hearth turns it to heat first, then sets the preset, and turns it off again if nobody comes.
+
+**An open window** does not end a warm-up by default: the warm-up carries on and the VTherm keeps the requested preset
+(D57). Switch on the room option *An open window ends an arrival warm-up* (`arrival_window_ends`) and a window opening
+ends that room's warm-up and puts the room back as Hearth found it (while the house is paused; once the house is home the
+schedule simply takes the room). The room does not start again for the same arrival, even when the window closes; a new
+`hearth.expect_arrival` call plans it afresh. With the option on, a window that is already open at the start time makes the
+room wait instead. A thermostat that is unavailable or still starting never ends a warm-up, in either setting.
+
+When the pause ends the started rooms keep warming: Hearth no longer drops them to the current block at the moment
+somebody walks in. If nobody comes, each started room lets go `arrival_hold_min` minutes (room option, default 60)
+after the latest ETA, goes back to what Hearth found and fires `hearth_arrival_expired`, with `last: true` on the final
+room, so your own away rules can run again. `binary_sensor.hearth_arrival_expected` shows whether an arrival is live and
+which rooms have started (`rooms_started`), are waiting (`rooms_waiting`) or were skipped (`rooms_skipped`);
+`sensor.hearth_<room>_next_block` reads "arrival preheat since HH:MM" while a room is warming.
+
+```yaml
+# Re-send the ETA as the estimate moves; a later ETA never un-starts a room
+- alias: Tell Hearth when Ben is on the way
+  triggers:
+    - trigger: state
+      entity_id: sensor.ben_travel_time_home
+  conditions:
+    - condition: state
+      entity_id: switch.hearth_paused
+      state: "on"
+    - condition: template
+      value_template: "{{ states('sensor.ben_travel_time_home') | is_number }}"
+  actions:
+    - action: hearth.expect_arrival
+      data:
+        eta_minutes: "{{ states('sensor.ben_travel_time_home') | float }}"
+        source: travel time
+
+# Nobody came: run the away rules again
+- alias: Back to away when the arrival lapses
+  triggers:
+    - trigger: event
+      event_type: hearth_arrival_expired
+      event_data:
+        last: true
+  actions:
+    - action: script.turn_on
+      target:
+        entity_id: script.away_rules
+```
+
+## Holding rooms
+
+`hearth.hold` is an instruction Hearth follows and forgets. It keeps the named rooms on a preset until `until` (or for
+`minutes`, counted from `warm_by` when one is given, otherwise from now). With `warm_by` the room starts at warm-by
+minus its own lead; without it, at once. Schedule blocks that would start inside the hold are skipped, and at the end the
+room applies whatever block is current. A hold is never learnt from, it works in a paused house, and it survives the
+pause ending. If the house is still paused when it ends, the room goes back to what Hearth found. A person changing the
+room ends the hold (`hearth_hold_ended`, `why: override`), and so does a person's change while a hold with `warm_by` is
+still waiting to start: their setting stands and the hold does not write over it later. An automation's change does not
+cancel a waiting hold. A new call replaces the old hold, so an automation can re-send it, and a call made after a hold was
+ended is a fresh instruction. In a paused house a hold turns an off thermostat on only if the room's
+`arrival_turn_on` option is on; otherwise it waits until somebody turns the thermostat on. `sensor.hearth_<room>_next_block` carries a `hold` attribute and reads "comfort until 22:15 (hold)".
+
+Hearth does not decide who is home or how late is too late; that is your automation's call. It gives you the signal for
+the one case the pause leaves behind: `missed_block` on the same sensor is the last warm-by block that ended while the
+house was paused (preset, started, ended). It clears when the room's next warm-by block starts.
+
+```yaml
+# Home late, with the evening comfort block already missed: warm the living room and kitchen for three hours
+- alias: Warm the downstairs rooms on a late return
+  triggers:
+    - trigger: state
+      entity_id: switch.hearth_paused
+      to: "off"
+  conditions:
+    - condition: template
+      value_template: >
+        {{ state_attr('sensor.hearth_living_room_next_block', 'missed_block') is not none }}
+  actions:
+    - action: hearth.hold
+      data:
+        rooms: [Living Room, Kitchen]
+        preset: comfort
+        minutes: 180
+        reason: late return
+
+# A guest is staying: Guest Room comfortable from 17:00 to 23:00 tomorrow
+- alias: Guest room for the visitor
+  triggers:
+    - trigger: state
+      entity_id: input_boolean.guest_staying
+      to: "on"
+  actions:
+    - action: hearth.hold
+      data:
+        rooms: [Guest Room]
+        preset: comfort
+        warm_by: "17:00:00"
+        until: "23:00:00"
+        reason: guest
+```
+
 ## Enabling each phase
 
 Phases are meant to soak for a few weeks each. Everything is per room.
@@ -401,7 +532,9 @@ heating and you can read the derived schedule in `sensor.hearth_<room>_next_bloc
 - Turning `switch.hearth_<room>_schedule` on (with `switch.hearth_active` on) makes Hearth call `switch.turn_off` on
   every source schedule. It does the same at startup if the switch was already on.
 - Turning the schedule switch off, turning `switch.hearth_active` off, reloading or unloading the integration, or
-  deleting the room makes Hearth call `switch.turn_on` on every source schedule, so Scheduler is the fallback.
+  deleting the room makes Hearth call `switch.turn_on` on every source schedule, so Scheduler is the fallback. With a
+  room profile selected it hands back what the room was running: the selected profile's schedules, with the room's own
+  left off (see [Room profiles](#room-profiles)).
   Dormancy (window, away, frost, safety), the global pause (`switch.hearth_paused`) and a stand-down are temporary and do
   not hand back.
 - If a source is switched back on while Hearth owns the room (an automation that turns all schedules on, a tap in
@@ -425,6 +558,101 @@ unavailable source is only a diagnostic event and a log line.
 | `scheduler_unsupported_action` | A slot is not a preset change (or has a sunrise/sunset time). That schedule is unusable and the change is not applied |
 | `no_preset_entities` | The room is live (not observing) but its VTherm has no per-room preset temperature numbers, so Hearth leaves it alone. Untick "use central configuration" for preset temperatures in the VTherm; it then creates the numbers at 7 C, so set them before Hearth takes over |
 | `scheduler_source_enabled` | A source schedule is still on two minutes after Hearth took the room over or switched it off again, so two systems may be changing presets (Hearth's own `switch.turn_off` is not working). Turn it off, or hand the room back |
+
+## Room profiles
+
+A **room profile** is a named, temporary way of using a room outside its normal pattern: guests in the Office, a child
+home sick, a room being decorated (D78). Hearth holds the profiles; an automation decides when one is on. A profile has:
+
+| Field | Meaning |
+|---|---|
+| Name | Shown in the select, for example *Guests*. Not `Normal`; unique in the room |
+| Schedules | The Scheduler schedules (`switch.schedule_*`) the room follows while the profile is on, instead of its normal ones |
+| Night temperature | Optional. The eco preset temperature while the profile is on. Empty: the room's normal eco |
+| Learn from manual changes | Default off. A guest turning the dial does not teach Hearth the room's normal comfort. A manual change still stands Hearth down |
+| Forecast skip | Default off. The profile's schedule is followed as written, first morning included |
+
+**Set up** in *Settings > Devices & services > Hearth*, on the room's entry: *Add profile*; edit or delete a profile from
+its own menu. Profiles are defined only there, never by an automation. They apply to rooms on the *Scheduler schedules*
+source.
+
+**Switched** by `select.hearth_<room>_profile`: `Normal` plus each profile's name. The choice survives a restart and a
+reload. Hearth runs no timers for it and nothing reverts it; set it back when the profile should end. Deleting the
+selected profile puts the room back on `Normal`; renaming it keeps it selected.
+
+**While a profile is on:**
+
+- The room follows the profile's schedules, and the current block of that schedule is applied at once. A room that is
+  paused or otherwise dormant applies it when it resumes.
+- Hearth keeps **every** schedule it knows for the room switched off: the normal ones and every profile's. Nothing is
+  handed back while Hearth drives the room. When Hearth stops driving the room (the global switch or the room's schedule
+  switch off, observe only, unloading or deleting the room) it hands back **whatever the room was running**: with a
+  profile selected, that profile's schedules are switched on and the room's own stay off; with `Normal` selected the
+  room's own schedules are switched on as always, and a profile's schedule is only switched on if Hearth found it on.
+  Taking the room back switches them off again. The night temperature is not carried over: eco goes back as below.
+- With a night temperature set, Hearth writes the eco preset number and puts the old value back when the profile ends,
+  only if the number still holds what Hearth wrote. It does the same when the room is **disabled or removed**. A reload
+  (options or profile change, a Home Assistant restart) keeps the profile and its record. If the eco number is
+  unavailable at that moment nothing is written and the record is kept, so the value goes back when the room next loads.
+- Manual changes still stand Hearth down, but are only learnt from if the profile says so. Warm-up runs always feed the
+  warming rate.
+- The checks for Scheduler schedules (two schedules claiming a day, an action that is not a preset change, a schedule that
+  also drives other rooms) run for every profile and raise *Repairs* when the profile is saved:
+  `profile_day_conflict`, `profile_unsupported_action`, `profile_shared_source`.
+
+`sensor.hearth_<room>_next_block` shows `profile` and `profile_in_force`.
+
+**Worked example: Guests in the Office.** The Office has its weekday and weekend schedules. Add a Scheduler schedule
+`switch.schedule_office_guests` that covers every day (for example comfort 08:00 to 22:00), leave it switched off, then
+add a profile to the Office's Hearth entry:
+
+| Field | Value |
+|---|---|
+| Name | Guests |
+| Schedules | `switch.schedule_office_guests` |
+| Night temperature | 18 |
+| Learn from manual changes | off |
+| Forecast skip | off |
+
+A calendar automation sets the profile when an event named *Guests - Office* starts and clears it when the event ends:
+
+```yaml
+automation:
+  - alias: Office guests profile
+    mode: queued
+    triggers:
+      - trigger: calendar
+        entity_id: calendar.house_exceptions
+        event: start
+        offset: "0:00:00"
+      - trigger: calendar
+        entity_id: calendar.house_exceptions
+        event: end
+        offset: "0:00:00"
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.calendar_event.summary == 'Guests - Office' }}"
+    actions:
+      - action: select.select_option
+        target:
+          entity_id: select.hearth_office_profile
+        data:
+          option: "{{ 'Guests' if trigger.event == 'start' else 'Normal' }}"
+```
+
+While *Guests* is selected the Office follows the guests schedule with eco at 18 C, a guest's changes to the dial stand
+Hearth down but are not learnt from, and the weekday and weekend schedules stay off. Selecting *Normal* puts the weekday
+and weekend blocks back, applies the current one and restores eco if nobody has changed it. To have the room warm on
+arrival, start the calendar event earlier: Hearth applies the profile when the select changes and has no lead time of its
+own for it.
+
+## Hearth's own writes
+
+Every service call Hearth makes (preset and preset temperature writes, the timed preset behind `hearth.boost`, the
+Scheduler switches, the forecast and workday lookups) carries a context with a `parent_id` and no user (D74). Home
+Assistant treats that as an automation's doing, so another integration watching the thermostat can tell a Hearth write
+from a person's. Hearth recognises its own writes by its write log, as before; nothing about how it tells a person's
+change from an automation's (D47) depends on this.
 
 ## Safety behaviour
 

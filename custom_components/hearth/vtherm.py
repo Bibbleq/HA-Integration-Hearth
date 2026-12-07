@@ -1,9 +1,11 @@
 """Adapter over a Versatile Thermostat climate entity.
 
 This is the only module that touches VTherm entities. Reads come from state
-attributes; writes go through exactly two channels (spec section 2): the
-per-preset `number` entities and `climate.set_preset_mode`. Every temperature
-write passes through `write_preset_temp`, which applies the hard clamp.
+attributes; writes go through two channels (spec section 2): the per-preset `number`
+entities and `climate.set_preset_mode`. Every preset temperature write passes
+through `write_preset_temp`, which applies the hard clamp. An arrival or a hold
+that starts a room also turns it on (`set_hvac_mode`) and, putting a room back
+that was found on a manual temperature, sets that temperature (`set_temperature`).
 """
 
 from __future__ import annotations
@@ -13,8 +15,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     ATTR_PRESET_MODE,
+    SERVICE_SET_HVAC_MODE,
     SERVICE_SET_PRESET_MODE,
+    SERVICE_SET_TEMPERATURE,
     HVACAction,
     HVACMode,
 )
@@ -23,7 +28,7 @@ from homeassistant.components.climate import (
 )
 from homeassistant.components.number import ATTR_VALUE, SERVICE_SET_VALUE
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
-from homeassistant.const import ATTR_ENTITY_ID, STATE_NOT_HOME, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_NOT_HOME, STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
@@ -59,6 +64,7 @@ from .const import (
     VT_SPECIFIC_STATES,
     VT_WINDOW_MANAGER,
 )
+from .hearth_call import async_call_service
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -228,18 +234,38 @@ class VThermAdapter:
         entity_id = self.preset_number_entity(preset)
         if entity_id is None:
             raise ClampViolation(f"{self.entity_id}: no preset number entity for {preset}")
-        await self.hass.services.async_call(
+        await async_call_service(
+            self.hass,
             NUMBER_DOMAIN,
             SERVICE_SET_VALUE,
             {ATTR_ENTITY_ID: entity_id, ATTR_VALUE: value},
-            blocking=True,
         )
         return entity_id
 
     async def set_preset(self, preset: str) -> None:
-        await self.hass.services.async_call(
+        await async_call_service(
+            self.hass,
             CLIMATE_DOMAIN,
             SERVICE_SET_PRESET_MODE,
             {ATTR_ENTITY_ID: self.entity_id, ATTR_PRESET_MODE: preset},
-            blocking=True,
+        )
+
+    async def set_temperature(self, temperature: float) -> None:
+        """Put a manual setpoint back. Used only when an arrival or a hold ends and the room was found on a manual
+        temperature (preset `none`): it is the person's own value, recorded before Hearth's first write, so it is not
+        clamped to the band."""
+        await async_call_service(
+            self.hass,
+            CLIMATE_DOMAIN,
+            SERVICE_SET_TEMPERATURE,
+            {ATTR_ENTITY_ID: self.entity_id, ATTR_TEMPERATURE: temperature},
+        )
+
+    async def set_hvac_mode(self, hvac_mode: str) -> None:
+        """Turn the thermostat on or back off. Used only when an arrival or a hold starts a room that was off (D70)."""
+        await async_call_service(
+            self.hass,
+            CLIMATE_DOMAIN,
+            SERVICE_SET_HVAC_MODE,
+            {ATTR_ENTITY_ID: self.entity_id, ATTR_HVAC_MODE: hvac_mode},
         )

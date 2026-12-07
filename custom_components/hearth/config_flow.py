@@ -5,20 +5,36 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryFlow,
+    OptionsFlow,
+    SubentryFlowResult,
+)
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
     AFFECTABLE_PRESETS,
     CONF_AFFECTED_PRESETS,
+    CONF_ARRIVAL_HOLD_MIN,
+    CONF_ARRIVAL_TURN_ON,
+    CONF_ARRIVAL_WINDOW_ENDS,
     CONF_BAND_MAX,
     CONF_BAND_MIN,
     CONF_BASE_TEMP,
     CONF_BEDTIME_DECISION_TIME,
     CONF_BOOST_BASE_TEMP,
     CONF_OUTDOOR_SENSOR,
+    CONF_PROFILE_LEARNING,
+    CONF_PROFILE_NAME,
+    CONF_PROFILE_NIGHT_TEMP,
+    CONF_PROFILE_SCHEDULES,
+    CONF_PROFILE_SKIP,
     CONF_ROOM_NAME,
+    CONF_SCHEDULE_SOURCE,
     CONF_SCHEDULER_ENTITIES,
     CONF_SKIP_DECISION_TIME,
     CONF_SKIP_END_TIME,
@@ -30,8 +46,12 @@ from .const import (
     CONF_WORKDAY,
     DOMAIN,
     SCHEDULE_PRESETS,
+    SCHEDULE_SOURCES,
+    SUBENTRY_PROFILE,
     TIER2_DEFAULTS,
 )
+from .core.profile import NAME_OK, validate_name
+from .core.schedule_source import normalise_schedule_source
 
 
 def _time_default(value: str) -> str:
@@ -58,6 +78,13 @@ def _tier2_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Optional(CONF_WORKDAY, description={"suggested_value": current.get(CONF_WORKDAY)}): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="binary_sensor", integration="workday")
             ),
+            vol.Required(CONF_SCHEDULE_SOURCE, default=normalise_schedule_source(get(CONF_SCHEDULE_SOURCE))): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(SCHEDULE_SOURCES),
+                    translation_key="schedule_source",
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
             vol.Optional(
                 CONF_SCHEDULER_ENTITIES, description={"suggested_value": current.get(CONF_SCHEDULER_ENTITIES)}
             ): selector.EntitySelector(selector.EntitySelectorConfig(domain="switch", integration="scheduler", multiple=True)),
@@ -70,6 +97,11 @@ def _tier2_schema(current: dict[str, Any]) -> vol.Schema:
                 )
             ),
             vol.Required(CONF_SKIPPABLE_FIRST_MORNING, default=bool(get(CONF_SKIPPABLE_FIRST_MORNING))): selector.BooleanSelector(),
+            vol.Required(CONF_ARRIVAL_HOLD_MIN, default=get(CONF_ARRIVAL_HOLD_MIN)): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=480, step=5, unit_of_measurement="min", mode=selector.NumberSelectorMode.BOX)
+            ),
+            vol.Required(CONF_ARRIVAL_TURN_ON, default=bool(get(CONF_ARRIVAL_TURN_ON))): selector.BooleanSelector(),
+            vol.Required(CONF_ARRIVAL_WINDOW_ENDS, default=bool(get(CONF_ARRIVAL_WINDOW_ENDS))): selector.BooleanSelector(),
             vol.Required(CONF_BASE_TEMP, default=get(CONF_BASE_TEMP)): selector.NumberSelector(
                 selector.NumberSelectorConfig(min=10, max=30, step=0.5, unit_of_measurement="°C", mode=selector.NumberSelectorMode.BOX)
             ),
@@ -164,6 +196,12 @@ class HearthConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry: ConfigEntry) -> HearthOptionsFlow:
         return HearthOptionsFlow()
 
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
+        """D78: a room's profiles are subentries, added, edited and removed in the UI."""
+        return {SUBENTRY_PROFILE: ProfileSubentryFlow}
+
 
 class HearthOptionsFlow(OptionsFlow):
     """Edit Tier 2 settings. The schedule (phase 3) is kept as-is; it is edited via hearth.set_schedule."""
@@ -179,3 +217,66 @@ class HearthOptionsFlow(OptionsFlow):
                         options.pop(key, None)
                 return self.async_create_entry(title="", data=options)
         return self.async_show_form(step_id="init", data_schema=_tier2_schema(user_input or dict(self.config_entry.options)), errors=errors)
+
+
+def _profile_schema(current: dict[str, Any]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(CONF_PROFILE_NAME, default=current.get(CONF_PROFILE_NAME, "")): selector.TextSelector(),
+            vol.Required(CONF_PROFILE_SCHEDULES, default=list(current.get(CONF_PROFILE_SCHEDULES) or [])): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="switch", integration="scheduler", multiple=True)
+            ),
+            vol.Optional(CONF_PROFILE_NIGHT_TEMP, description={"suggested_value": current.get(CONF_PROFILE_NIGHT_TEMP)}): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=5, max=30, step=0.5, unit_of_measurement="°C", mode=selector.NumberSelectorMode.BOX)
+            ),
+            vol.Required(CONF_PROFILE_LEARNING, default=bool(current.get(CONF_PROFILE_LEARNING, False))): selector.BooleanSelector(),
+            vol.Required(CONF_PROFILE_SKIP, default=bool(current.get(CONF_PROFILE_SKIP, False))): selector.BooleanSelector(),
+        }
+    )
+
+
+class ProfileSubentryFlow(ConfigSubentryFlow):
+    """Add or edit one room profile (D78). Removing it is the subentry's own delete in the UI."""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._async_profile_step("user", user_input)
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._async_profile_step("reconfigure", user_input)
+
+    async def _async_profile_step(self, step_id: str, user_input: dict[str, Any] | None) -> SubentryFlowResult:
+        entry = self._get_entry()
+        editing = self._get_reconfigure_subentry() if step_id == "reconfigure" else None
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = self._validate(entry, editing.subentry_id if editing else None, user_input)
+            if not errors:
+                data = {
+                    CONF_PROFILE_NAME: user_input[CONF_PROFILE_NAME].strip(),
+                    CONF_PROFILE_SCHEDULES: list(dict.fromkeys(user_input[CONF_PROFILE_SCHEDULES])),
+                    CONF_PROFILE_LEARNING: bool(user_input.get(CONF_PROFILE_LEARNING, False)),
+                    CONF_PROFILE_SKIP: bool(user_input.get(CONF_PROFILE_SKIP, False)),
+                }
+                if user_input.get(CONF_PROFILE_NIGHT_TEMP) is not None:
+                    data[CONF_PROFILE_NIGHT_TEMP] = float(user_input[CONF_PROFILE_NIGHT_TEMP])
+                if editing is not None:
+                    return self.async_update_and_abort(entry, editing, title=data[CONF_PROFILE_NAME], data=data)
+                return self.async_create_entry(title=data[CONF_PROFILE_NAME], data=data)
+        current = user_input if user_input is not None else (dict(editing.data) if editing else {})
+        return self.async_show_form(step_id=step_id, data_schema=_profile_schema(current), errors=errors)
+
+    @staticmethod
+    def _validate(entry: ConfigEntry, editing_id: str | None, user_input: dict[str, Any]) -> dict[str, str]:
+        errors: dict[str, str] = {}
+        others = [
+            sub.title for sub in entry.subentries.values() if sub.subentry_type == SUBENTRY_PROFILE and sub.subentry_id != editing_id
+        ]
+        if (problem := validate_name(user_input.get(CONF_PROFILE_NAME, ""), others)) is not NAME_OK:
+            errors[CONF_PROFILE_NAME] = problem
+        if not user_input.get(CONF_PROFILE_SCHEDULES):
+            errors[CONF_PROFILE_SCHEDULES] = "no_schedules"
+        night = user_input.get(CONF_PROFILE_NIGHT_TEMP)
+        band_max = entry.options.get(CONF_BAND_MAX, TIER2_DEFAULTS.get(CONF_BAND_MAX))
+        if night is not None and band_max is not None and float(night) > float(band_max):
+            errors[CONF_PROFILE_NIGHT_TEMP] = "night_above_band"
+        return errors
