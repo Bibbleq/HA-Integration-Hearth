@@ -154,6 +154,13 @@ real Versatile Thermostat or a real weather integration:
       instead of staying at the profile's (`mech_profile._reconcile_night`; D78).
     - The night temperature goes back when the profile ends in a paused house, as the spec says, not when somebody comes
       home; a profile still on writes nothing to a paused room (D78).
+    - A room that takes over after a reload no longer stays on the Scheduler's preset: the unloaded room's hand-back
+      switches the normal schedules on and the Scheduler fires its slot, so a source found on at take-over forgets the
+      applied block and the profile's block (or the hold or arrival under it) is put back (`mech_source._take_over`; D48).
+    - A started hold or arrival latch is put back when the Scheduler or a VTherm restore writes over it, not just the
+      schedule's own block: `request_reapply` now also asks the driver (`mech_hold._reassert_driven_preset`). A person's
+      change still ends the hold or latch and is not fought (D47). Tests: `FakeScheduler.fire_on_enable` plays the real
+      Scheduler firing its slot when switched on.
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

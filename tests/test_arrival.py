@@ -17,7 +17,10 @@ from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 from .conftest import ECO_NUMBER, VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room, vtherm_attrs
 from .test_forecast_skip import local
 from .test_pause_and_origin import PAUSED, human, toggle
+from .test_profiles import live_room as scheduler_room
+from .test_profiles import preset_calls
 from .test_schedule import opts, tick
+from .test_scheduler_source import WEEKDAY_ID, WEEKEND_ID, env  # noqa: F401  (env is a fixture)
 
 NEXT = "sensor.hearth_living_room_next_block"
 DORMANT = "binary_sensor.hearth_living_room_dormant"
@@ -385,6 +388,55 @@ async def test_a_restart_mid_arrival_carries_on(hass: HomeAssistant, hass_storag
     await tick(hass, freezer, local(today, 22, 1))
     assert presets(services) == ["comfort", "eco"]
     assert room.arrival_latch is None
+
+
+async def test_a_restart_mid_arrival_with_a_scheduler_source_puts_the_latch_back(
+    hass: HomeAssistant, hass_storage, env, services, hvac, freezer
+) -> None:
+    """Unload hands the schedules back on and the Scheduler fires its slot (eco); the latch that carries on must not be left on it."""
+    room = await scheduler_room(hass, hass_storage, env, freezer, settings={"preheat": True, "adaptive": False})
+    entry = room.entry
+    today = dt_util.start_of_local_day()
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    await expect(hass, eta_minutes=480)  # 20:00, inside a comfort block on either schedule
+    await tick(hass, freezer, local(today, 18, 0, 10))
+    assert room.arrival_latch is not None and preset_calls(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=19.0, target=15.0, outdoor=5.0)
+    env.fire_on_enable(WEEKEND_ID, preset="eco", current=19.0, target=15.0, outdoor=5.0)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.arrival_latch is not None and not room.standdown_active
+    calls = preset_calls(services)
+    assert len(calls) >= 2 and set(calls) == {"comfort"}, "the latch was left on the Scheduler's eco"
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)  # the put-back lands
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 21, 1))
+    assert preset_calls(services)[-1] == "eco" and room.arrival_latch is None  # and it still lets go and restores
+
+
+async def test_an_arrival_latch_is_put_back_after_a_scheduler_slot_writes_over_it(
+    hass: HomeAssistant, hass_storage, env, services, hvac, freezer
+) -> None:
+    room = await scheduler_room(hass, hass_storage, env, freezer, settings={"preheat": True, "adaptive": False})
+    today = dt_util.start_of_local_day()
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    await expect(hass, eta_minutes=480)
+    await tick(hass, freezer, local(today, 18, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    written = len(preset_calls(services))
+    freezer.tick(600)
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=19.0, target=15.0, outdoor=5.0)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": WEEKDAY_ID}, blocking=True)  # the Home Mode automation
+    await hass.async_block_till_done()
+    after = preset_calls(services)[written:]
+    assert room.arrival_latch is not None and not room.standdown_active
+    assert after and set(after) == {"comfort"}, "the latch's preset was not put back"
 
 
 async def test_switching_preheat_off_ends_the_latch_without_restoring(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:

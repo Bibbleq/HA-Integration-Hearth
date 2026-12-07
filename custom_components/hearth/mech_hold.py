@@ -17,7 +17,7 @@ from typing import Any
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
-from .const import DORMANT_PAUSED, EVENT_HOLD_ENDED
+from .const import DORMANT_PAUSED, DORMANT_WINDOW, EVENT_HOLD_ENDED
 from .core.hold import HoldWindow, hold_start, resolve_hold
 from .core.missed import MissedBlock, update_missed
 from .core.preheat import lead_minutes, warming_rate
@@ -31,9 +31,11 @@ class HoldMixin:
     """The hold, and the missed block. Mixed into HearthRoom through ArrivalMixin."""
 
     missed_block: MissedBlock | None
+    _reapply_driven: bool
 
     def _init_hold(self) -> None:
         self.missed_block = None
+        self._reapply_driven = False  # set when Hearth must put back what it is driving (the Scheduler or a VTherm restore wrote over it)
 
     # ------------------------------------------------------------- state
 
@@ -97,6 +99,8 @@ class HoldMixin:
                 hold["suspended"] = True
             elif hold.pop("suspended", False) and self.snapshot.preset != hold["preset"]:
                 await self.async_set_preset(hold["preset"], now, "hold")  # back from safety or a window: the preset it had to give up
+            else:
+                await self._reassert_driven_preset(now, hold["preset"], "hold")
             return
         if blocked is not None:
             return
@@ -143,6 +147,21 @@ class HoldMixin:
         self._mark_settle("preheat", now)
         self._diagnostic("hold", f"Hold started: {hold['preset']} until {dt_util.as_local(_dt(hold['until'])):%H:%M}")
         await self._evaluate_adaptive(now, False)
+
+    async def _reassert_driven_preset(self, now: datetime, preset: str, reason: str) -> None:
+        """Put the preset an arrival or a hold is driving back after something that is not a person wrote over it.
+
+        `_reapply_driven` is set by the paths that already read a change as not anyone's decision (a Scheduler slot firing
+        under D48, a VTherm restoring itself under D55, a boost ending): the schedule does the same for its own block by
+        forgetting `applied_key`, but it stands aside while a room is driving, so the room would stay on the wrong preset
+        while `next_block` still reported the hold. A person's change never gets here: it ends the hold or latch first (D47).
+        """
+        if not self._reapply_driven or self.snapshot.preset == preset:
+            return
+        under = self._underlying_dormancy()
+        if (under is not None and under != DORMANT_WINDOW) or (self.dormant and self.dormant_reason not in (DORMANT_PAUSED, DORMANT_WINDOW)):
+            return  # unavailable, off, safety...: nothing to write to, and the VTherm's own restore (D55) asks again when it is back
+        await self.async_set_preset(preset, now, reason)
 
     # ------------------------------------------------------------- ending
 

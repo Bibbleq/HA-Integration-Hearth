@@ -208,6 +208,47 @@ async def test_a_dormant_room_applies_the_new_block_when_it_resumes(hass: HomeAs
     assert eco_writes(services) == [18.0]  # the night temperature too
 
 
+async def test_a_reload_with_a_profile_on_puts_the_profiles_block_back_after_the_scheduler_fires(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """Unload hands the normal schedules back on and the Scheduler fires its current slot (eco, D48). The room that takes over
+    holds the persisted applied block, so it used to write nothing and the guests stayed on the normal schedule's eco.
+    A subentry edit reloads the room, so this is easy to hit."""
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    assert preset_calls(services)[-1] == "boost"
+    set_vtherm(hass, preset="boost", current=18.0, target=22.0)
+    await hass.async_block_till_done()
+    services["set_preset"].clear()
+    env.fire_on_enable(WEEKDAY_ID, preset="eco", current=18.0, target=15.0)
+    env.fire_on_enable(WEEKEND_ID, preset="eco", current=18.0, target=15.0)
+    freezer.tick(60)
+    await hass.config_entries.async_reload(room.entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][room.entry.entry_id]
+    assert "turn_on" in {s for s, _ in env.calls}  # the hand-back really did switch the normal schedules on
+    assert room.profile_option == "Guests" and not room.standdown_active
+    assert preset_calls(services) == ["boost"], "the guest room was left on the normal schedule's eco"
+    assert all(hass.states.get(e).state == "off" for e in ALL_IDS)
+
+
+async def test_a_reload_with_no_profile_does_not_write_when_the_scheduler_fires_the_same_block(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer, hour=12)
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5)  # the block in force at 12:00 is comfort or eco; whatever the Scheduler fires matches
+    await hass.async_block_till_done()
+    block = room.current_block(dt_util.utcnow())
+    set_vtherm(hass, preset=block.preset, current=18.0, target=20.5)
+    await hass.async_block_till_done()
+    services["set_preset"].clear()
+    env.fire_on_enable(WEEKDAY_ID, preset=block.preset, current=18.0, target=20.5)
+    env.fire_on_enable(WEEKEND_ID, preset=block.preset, current=18.0, target=20.5)
+    await hass.config_entries.async_reload(room.entry.entry_id)
+    await hass.async_block_till_done()
+    assert preset_calls(services) == []
+
+
 async def test_a_schedule_switched_back_on_is_switched_off_again(hass: HomeAssistant, hass_storage, env, services, freezer) -> None:
     await live_room(hass, hass_storage, env, freezer)
     env.set_state(GUESTS_ID, "on")  # someone, or an automation that turns every schedule on, while the profile is not in use
