@@ -9,10 +9,15 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.util import dt as dt_util
 
 from .const import (
     DOMAIN,
     SERVICE_BOOST,
+    SERVICE_CANCEL_ARRIVAL,
+    SERVICE_CLEAR_HOLD,
+    SERVICE_EXPECT_ARRIVAL,
+    SERVICE_HOLD,
     SERVICE_EXPORT_LEARNING,
     SERVICE_IMPORT_LEARNING,
     SERVICE_OVERRIDE,
@@ -22,6 +27,8 @@ from .const import (
     SERVICE_SET_SCHEDULE,
     SERVICE_UNDO_RESET,
 )
+from .core.arrival import ArrivalRequest, resolve_eta, resolve_moment
+from .core.schedule import VALID_PRESETS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,6 +54,23 @@ def _rooms_for(hass: HomeAssistant, call: ServiceCall, required: bool) -> list:
     if required:
         raise ServiceValidationError("Specify entry_id or vtherm_entity_id")
     return list(rooms.values())
+
+
+def _named_rooms(hass: HomeAssistant, names: list[str]) -> list:
+    """Rooms named by VTherm climate entity id, config entry id or room name (any case)."""
+    rooms = list(hass.data.get(DOMAIN, {}).get("rooms", {}).values())
+    found = []
+    for name in names:
+        wanted = str(name).strip().casefold()
+        matches = [r for r in rooms if wanted in (r.entry_id.casefold(), r.vtherm.entity_id.casefold(), r.room_name.casefold())]
+        if not matches:
+            raise ServiceValidationError(f"No Hearth room matches {name!r}")
+        found.append(matches[0])
+    return found
+
+
+def _moment(value):
+    return None if value is None else resolve_moment(value, dt_util.utcnow(), dt_util.get_default_time_zone())
 
 
 @callback
@@ -112,6 +136,64 @@ def async_setup_services(hass: HomeAssistant) -> None:
         for room in _rooms_for(hass, call, True):
             await room.async_service_undo_reset()
 
+    async def handle_expect_arrival(call: ServiceCall) -> None:
+        now = dt_util.utcnow()
+        try:
+            eta = resolve_eta(now, eta_minutes=call.data.get("eta_minutes"), arrive_at=_moment(call.data.get("arrive_at")))
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        named = call.data.get("rooms")
+        rooms = tuple(r.entry_id for r in _named_rooms(hass, named)) if named else None
+        hold = call.data.get("hold_minutes")
+        request = ArrivalRequest(eta, now, call.data.get("source"), rooms, float(hold) if hold is not None else None)
+        await hass.data[DOMAIN]["global"].async_expect_arrival(request)
+
+    async def handle_cancel_arrival(call: ServiceCall) -> None:
+        await hass.data[DOMAIN]["global"].async_cancel_arrival()
+
+    async def handle_hold(call: ServiceCall) -> None:
+        until, warm_by = _moment(call.data.get("until")), _moment(call.data.get("warm_by"))
+        minutes = call.data.get("minutes")
+        for room in _named_rooms(hass, call.data["rooms"]):
+            await room.async_service_hold(call.data["preset"], until, float(minutes) if minutes is not None else None, warm_by, call.data.get("reason"))
+
+    async def handle_clear_hold(call: ServiceCall) -> None:
+        for room in _named_rooms(hass, call.data["rooms"]):
+            await room.async_service_clear_hold()
+
+    _moment_field = vol.Any(cv.datetime, cv.time)
+    _rooms_field = vol.All(cv.ensure_list, [cv.string])
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPECT_ARRIVAL,
+        handle_expect_arrival,
+        schema=vol.Schema(
+            {
+                vol.Optional("eta_minutes"): vol.All(vol.Coerce(float), vol.Range(min=0, max=7 * 1440)),
+                vol.Optional("arrive_at"): _moment_field,
+                vol.Optional("rooms"): _rooms_field,
+                vol.Optional("source"): cv.string,
+                vol.Optional("hold_minutes"): vol.All(vol.Coerce(float), vol.Range(min=0, max=1440)),
+            }
+        ),
+    )
+    hass.services.async_register(DOMAIN, SERVICE_CANCEL_ARRIVAL, handle_cancel_arrival, schema=vol.Schema({}))
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_HOLD,
+        handle_hold,
+        schema=vol.Schema(
+            {
+                vol.Required("rooms"): _rooms_field,
+                vol.Optional("preset", default="comfort"): vol.In(list(VALID_PRESETS)),
+                vol.Optional("until"): _moment_field,
+                vol.Optional("minutes"): vol.All(vol.Coerce(float), vol.Range(min=1, max=7 * 1440)),
+                vol.Optional("warm_by"): _moment_field,
+                vol.Optional("reason"): cv.string,
+            }
+        ),
+    )
+    hass.services.async_register(DOMAIN, SERVICE_CLEAR_HOLD, handle_clear_hold, schema=vol.Schema({vol.Required("rooms"): _rooms_field}))
     hass.services.async_register(
         DOMAIN,
         SERVICE_OVERRIDE,
@@ -177,5 +259,9 @@ def async_unload_services(hass: HomeAssistant) -> None:
         SERVICE_EXPORT_LEARNING,
         SERVICE_IMPORT_LEARNING,
         SERVICE_UNDO_RESET,
+        SERVICE_EXPECT_ARRIVAL,
+        SERVICE_CANCEL_ARRIVAL,
+        SERVICE_HOLD,
+        SERVICE_CLEAR_HOLD,
     ):
         hass.services.async_remove(DOMAIN, service)

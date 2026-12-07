@@ -67,6 +67,7 @@ from .const import (
 )
 from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, comfort_target, seed_running_mean
 from .core.override import WriteLog
+from .mech_arrival import ArrivalMixin
 from .mech_learning import LearningMixin
 from .mech_schedule import ScheduleMixin
 from .mech_setback import SetbackMixin
@@ -97,7 +98,7 @@ def parse_hhmm(value: str, fallback: str) -> time:
     return time(0, 0)
 
 
-class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMixin, SkipMixin, SetbackMixin):
+class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin):
     """Controller for one VTherm.
 
     Mixin order matters: a later phase's mixin overrides the hooks of an earlier one.
@@ -140,6 +141,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         self._init_source()
         self._init_learning()
         self._init_transfer()
+        self._init_arrival()
 
     # ------------------------------------------------------------- config access
 
@@ -305,6 +307,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
             unsub()
         self._unsubs.clear()
         self._stop_schedule_timer()
+        self._stop_driver_timer()
         self._cancel_coalesce_timer()
         await self.async_source_unload()
         await self._store.async_save(self._data_to_save())
@@ -336,11 +339,13 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         self._load_schedule_state()
         self._load_source_state()
         self._load_learning_state()
+        self._load_arrival_state()
 
     def _dump_mechanisms(self) -> dict:
         self._dump_schedule_state()
         self._dump_source_state()
         self._dump_learning_state()
+        self._dump_arrival_state()
         return dict(self.mechanisms)
 
     def _data_to_save(self) -> dict:
@@ -482,6 +487,7 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         async_dispatcher_send(self.hass, SIGNAL_ROOM_UPDATE, self.entry_id)
 
     async def _evaluate_mechanisms(self, now: datetime, reason: str) -> None:
+        await self._evaluate_drivers(now)  # D70, D79: whatever an arrival or a hold has started, the others stand aside for
         await self._evaluate_skip(now)
         await self._evaluate_setback(now)
         await self._evaluate_schedule(now)
@@ -531,6 +537,11 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
         if self.standdown_active:
             self.standdown.clear()
         self.sched.pop("applied_key", None)
+        if self.driving:
+            # D71 (amends D46): an arrival preheat or a hold carries on through the pause ending; the schedule takes
+            # over when its latch lets go or the hold ends
+            self._diagnostic("resumed", "Pause ended: keeping the arrival preheat or hold until it ends")
+            return
         self._diagnostic("resumed", "Pause ended: applying the current schedule block")
 
     @property
@@ -552,8 +563,8 @@ class HearthRoom(SchedulerSourceMixin, TransferMixin, LearningMixin, ScheduleMix
             hold=hold,
             extra_offset=self.learned_target_offset(),
         )
-        if not self.enabled(SWITCH_ADAPTIVE) or self.dormant or self.standdown_active:
-            return
+        if not self.enabled(SWITCH_ADAPTIVE) or (self.dormant and not self.paused_driving) or (self.standdown_active and not self.paused_driving):
+            return  # a paused room being warmed for an arrival or a hold still gets its preset temperature kept up to date (D70)
         for preset in self.affected_presets:
             base = float(self.option(CONF_BASE_TEMP)) if preset == PRESET_COMFORT else float(self.option(CONF_BOOST_BASE_TEMP))
             result = (

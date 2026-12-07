@@ -1,0 +1,440 @@
+"""D70 to D73: expected arrival. A paused room plans as if the pause ended at the ETA, starts in time, keeps its start
+through the pause ending, and goes back to what it found when nobody arrives."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_capture_events, async_mock_service
+
+from custom_components.hearth.const import CONF_ARRIVAL_HOLD_MIN, DOMAIN
+from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
+
+from .conftest import ECO_NUMBER, VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room, vtherm_attrs
+from .test_forecast_skip import local
+from .test_pause_and_origin import PAUSED, human, toggle
+from .test_schedule import opts, tick
+
+NEXT = "sensor.hearth_living_room_next_block"
+DORMANT = "binary_sensor.hearth_living_room_dormant"
+EXPECTED = "binary_sensor.hearth_arrival_expected"
+BEDROOM = "climate.bedroom"
+LIVE = {"schedule": True, "preheat": True, "adaptive": False}
+
+
+def same(attr, moment) -> bool:
+    """A state attribute holds an ISO string (UTC): compare it as a moment."""
+    return attr is not None and dt_util.parse_datetime(attr) == moment
+
+
+def presets(services, entity: str = VTHERM) -> list[str]:
+    return [c.data["preset_mode"] for c in services["set_preset"] if c.data["entity_id"] == entity]
+
+
+async def expect(hass: HomeAssistant, **data) -> None:
+    await hass.services.async_call(DOMAIN, "expect_arrival", data, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def cancel(hass: HomeAssistant) -> None:
+    await hass.services.async_call(DOMAIN, "cancel_arrival", {}, blocking=True)
+    await hass.async_block_till_done()
+
+
+@pytest.fixture
+def hvac(hass: HomeAssistant, services):
+    """climate.set_hvac_mode as well, recorded in the same list as the preset calls so order can be checked."""
+    return async_mock_service(hass, "climate", "set_hvac_mode")
+
+
+async def paused_room(hass, hass_storage, services, freezer, *, at=(15, 0), settings=None, state="heat", comfort=20.5, **vtherm):
+    today = dt_util.start_of_local_day()
+    await tick(hass, freezer, local(today, *at))
+    seed_store(hass_storage, t_rm=10.0, settings={**LIVE, **(settings or {})})
+    set_vtherm(hass, state, **{"preset": "eco", "current": 18.0, "target": 15.0, "outdoor": 5.0, **vtherm})
+    set_numbers(hass, comfort=comfort)
+    room = await setup_room(hass, make_entry(options=opts()))
+    await toggle(hass, PAUSED, True)
+    services["set_preset"].clear()
+    services["set_value"].clear()
+    return today, room
+
+
+# ---------------------------------------------------------------- a paused room with an arrival
+
+
+async def test_a_paused_room_starts_for_an_arrival_in_time_and_writes_only_preset_and_adaptive(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    """ETA 21:00 sits in the 17:00 comfort block: warm by 21:00. 2.5 C at the default 1 C/h is held to the 120 min cap."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, settings={"adaptive": True, "skip": True, "setback": True}, comfort=20.0)
+    room.last_written.clear()  # the adaptive target moved while the room was paused: it is written once the room is started
+    await expect(hass, eta_minutes=360, source="eta")
+    assert hass.states.get(EXPECTED).state == "on"
+    assert room.arrival_plan.start == local(today, 19, 0) and room.arrival_plan.kind == "at_eta"
+    attrs = hass.states.get(NEXT).attributes
+    assert same(attrs["arrival_eta"], local(today, 21, 0)) and same(attrs["arrival_start"], local(today, 19, 0))
+    assert attrs["arrival_latched"] is False
+    waiting = hass.states.get(EXPECTED).attributes
+    assert waiting["rooms_started"] == [] and [w["room"] for w in waiting["rooms_waiting"]] == ["Living Room"]
+    assert same(waiting["rooms_waiting"][0]["start"], local(today, 19, 0))
+    assert same(waiting["eta"], local(today, 21, 0)) and waiting["source"] == "eta"
+    assert same(waiting["expires"], local(today, 22, 0))
+    await tick(hass, freezer, local(today, 18, 59))
+    assert services["set_preset"] == [] and services["set_value"] == []  # paused: nothing until the start
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert presets(services) == ["comfort"]
+    assert [c.data["entity_id"] for c in services["set_value"]] == ["number.living_room_preset_comfort_temp"]  # adaptive keeps up
+    assert not hvac  # it was already on
+    assert room.dormant_reason == "paused" and room.arrival_latch["kind"] == "at_eta"
+    attrs = hass.states.get(NEXT).attributes
+    assert attrs["arrival_latched"] is True and same(attrs["arrival_start"], local(today, 19, 0, 10))
+    assert hass.states.get(NEXT).state == "arrival preheat since 19:00"
+    assert hass.states.get(DORMANT).state == "on" and hass.states.get(DORMANT).attributes["arrival_preheat"] is True
+    assert hass.states.get(DORMANT).attributes["reason"] == "paused"
+    started = hass.states.get(EXPECTED).attributes
+    assert started["rooms_started"] == ["Living Room"] and started["rooms_waiting"] == []
+    # skip, setback and the schedule's own writes stay dormant right through the evening
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await tick(hass, freezer, local(today, 21, 35))  # past the 21:30 bedtime decision
+    assert presets(services) == ["comfort"]
+    assert ECO_NUMBER not in [c.data["entity_id"] for c in services["set_value"]]
+    assert room.setback["active"] is False and room.skip_status == "idle"
+
+
+async def test_an_eco_eta_before_a_warm_by_block_preheats_for_that_block(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    """ETA 15:30 is in the 09:00 eco block and the 17:00 comfort block follows: planned as normal preheat would, start 15:00."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(10, 0))
+    await expect(hass, eta_minutes=330)
+    assert room.arrival_plan.kind == "next_block" and room.arrival_plan.start == local(today, 15, 0)
+    await tick(hass, freezer, local(today, 14, 59))
+    assert presets(services) == []
+    await tick(hass, freezer, local(today, 15, 0, 10))
+    assert presets(services) == ["comfort"]  # a pre-warm for the 17:00 block, as if the house were occupied
+
+
+async def test_a_start_that_would_come_after_the_stay_warm_time_never_happens(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    """ETA 11:30 with nobody there by 12:30: the 17:00 block's preheat (15:00) is the normal schedule's, not the arrival's."""
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(10, 0))
+    await expect(hass, eta_minutes=90)
+    await tick(hass, freezer, local(today, 15, 0, 10))
+    assert presets(services) == [] and room.arrival_latch is None
+
+
+async def test_an_eta_with_no_warm_by_block_in_reach_does_nothing(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today = dt_util.start_of_local_day()
+    await tick(hass, freezer, local(today, 12, 0))
+    seed_store(hass_storage, t_rm=10.0, settings=LIVE)
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0, outdoor=5.0)
+    set_numbers(hass)
+    eco_only = {d: [{"at": "00:00", "preset": "eco"}] for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun")}
+    room = await setup_room(hass, make_entry(options={"schedule": eco_only}))
+    await toggle(hass, PAUSED, True)
+    await expect(hass, eta_minutes=30)
+    assert room.arrival_plan is None and services["set_preset"] == []
+    await tick(hass, freezer, local(today, 13, 0))
+    assert services["set_preset"] == [] and room.arrival_latch is None
+
+
+async def test_an_off_thermostat_is_turned_on_before_the_preset(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, state="off")
+    order: list[str] = []
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: order.append("hvac:" + call.data["hvac_mode"]))
+    hass.services.async_register("climate", "set_preset_mode", lambda call: order.append("preset:" + call.data["preset_mode"]))
+    await expect(hass, eta_minutes=60)  # 16:00: 17:00 block is next; starts 15:00 straight away
+    await tick(hass, freezer, local(today, 15, 1))
+    assert order == ["hvac:heat", "preset:comfort"]
+    assert room.arrival_latch["restore"]["hvac_set"] is True and room.arrival_latch["restore"]["hvac_mode"] == "off"
+
+
+# ---------------------------------------------------------------- the pause ends
+
+
+async def _preheating_for(hass, hass_storage, services, hvac, freezer, **kwargs):
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(14, 0), **kwargs)
+    await expect(hass, eta_minutes=120)  # ETA 16:00 in the eco block; the 17:00 comfort block follows; start 15:00
+    await tick(hass, freezer, local(today, 15, 0, 10))
+    assert presets(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0, hvac_action="heating")
+    await hass.async_block_till_done()
+    return today, room
+
+
+async def test_the_pause_ending_keeps_the_latch_and_writes_no_eco(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    """D71 amends D46: at 16:00 the current block is eco, and without the amendment Hearth would write eco."""
+    today, room = await _preheating_for(hass, hass_storage, services, hvac, freezer)
+    await tick(hass, freezer, local(today, 16, 0))
+    await toggle(hass, PAUSED, False)
+    assert not room.dormant and room.arrival_latch is not None and presets(services) == ["comfort"]
+    assert hass.states.get(EXPECTED).state == "off"  # the house is home: the arrival is done
+    assert hass.states.get(NEXT).state == "arrival preheat since 15:00"
+    await tick(hass, freezer, local(today, 16, 40))
+    assert presets(services) == ["comfort"]
+    # the 17:00 block starts: the latch lets go, the schedule's current block is the one already on
+    await tick(hass, freezer, local(today, 17, 0, 5))
+    assert room.arrival_latch is None and presets(services) == ["comfort"]
+    assert room.sched["applied_key"].endswith("|comfort")
+    assert "arrival preheat" not in hass.states.get(NEXT).state
+
+
+async def test_without_a_latch_the_current_block_is_applied_as_before(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(14, 0), preset="comfort", target=20.5)
+    await expect(hass, eta_minutes=600)  # far off: this room has not started
+    assert room.arrival_latch is None
+    await toggle(hass, PAUSED, False)
+    assert presets(services) == ["eco"]  # 09:00 eco block applied at once, exactly as D46 always did
+
+
+async def test_a_pause_ending_while_a_room_is_still_waiting_is_a_normal_resume(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(10, 0), preset="comfort", target=20.5)
+    await expect(hass, eta_minutes=300)  # 15:00, eco; 17:00 block's start would be 15:00 as well
+    assert room.arrival_latch is None
+    await toggle(hass, PAUSED, False)
+    assert presets(services) == ["eco"] and hass.states.get(EXPECTED).state == "off"
+
+
+# ---------------------------------------------------------------- nobody arrives
+
+
+async def test_expiry_puts_the_room_back_and_says_so(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort"]
+    await tick(hass, freezer, local(today, 21, 59))
+    assert presets(services) == ["comfort"] and events == []
+    await tick(hass, freezer, local(today, 22, 1))  # ETA 21:00 + the room's 60 min
+    assert presets(services) == ["comfort", "eco"]
+    assert room.arrival_latch is None
+    assert len(events) == 1 and events[0].data["room"] == "Living Room" and events[0].data["last"] is True
+    assert events[0].data["reason"] == "expired" and events[0].data["restored"] is True
+    assert hass.states.get(EXPECTED).state == "off"
+    # and nothing starts it again for the same request
+    await tick(hass, freezer, local(today, 22, 20))
+    assert presets(services) == ["comfort", "eco"]
+
+
+async def test_expiry_leaves_a_room_somebody_else_has_changed(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="boost", current=19.0, target=22.0, outdoor=5.0)  # an automation, while paused: ignored, not Hearth's to undo
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services) == ["comfort"]  # no eco: not as Hearth left it
+    assert len(events) == 1 and events[0].data["restored"] is False
+
+
+async def test_a_cancel_restores_and_fires_the_event(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 30))
+    assert room.arrival_latch is not None
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)  # the VTherm takes Hearth's preset
+    await hass.async_block_till_done()
+    await cancel(hass)
+    assert presets(services) == ["comfort", "eco"] and room.arrival_latch is None
+    assert [e.data["reason"] for e in events] == ["cancelled"] and events[0].data["last"] is True
+    assert hass.states.get(EXPECTED).state == "off"
+
+
+async def test_a_cancel_with_nobody_started_still_tells_home_assistant(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await cancel(hass)
+    assert services["set_preset"] == []
+    assert len(events) == 1 and events[0].data["room"] is None and events[0].data["last"] is True
+
+
+async def test_an_arrival_that_runs_out_with_nobody_started_still_ends(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(10, 0), preset="comfort", target=20.5)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=30, hold_minutes=10)  # 10:30, no start: 10:40
+    assert hass.states.get(EXPECTED).state == "on"
+    await tick(hass, freezer, local(today, 10, 41))
+    assert hass.states.get(EXPECTED).state == "off"
+    assert len(events) == 1 and events[0].data["room"] is None and events[0].data["reason"] == "expired"
+
+
+async def test_a_call_that_drops_a_room_puts_it_back(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 30))
+    assert room.arrival_latch is not None
+    await expect(hass, eta_minutes=300, rooms=["Living Room"])  # still this room: a later ETA does not un-start it
+    assert room.arrival_latch is not None and presets(services) == ["comfort"]
+
+
+async def test_two_rooms_with_different_stay_warm_times_let_go_separately(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today = dt_util.start_of_local_day()
+    await tick(hass, freezer, local(today, 12, 0))
+    seed_store(hass_storage, t_rm=10.0, settings=LIVE)
+    hass_storage["hearth.room.climate_bedroom"] = {"version": 1, "key": "hearth.room.climate_bedroom", "data": {"settings": LIVE}}
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0, outdoor=5.0)
+    set_numbers(hass)
+    hass.states.async_set(BEDROOM, "heat", {**vtherm_attrs(preset="eco", current=18.0, target=15.0, outdoor=5.0), "friendly_name": "Bedroom"})
+    for preset, value in (("comfort", 20.5), ("eco", 15.0), ("boost", 22.0)):
+        hass.states.async_set(f"number.bedroom_preset_{preset}_temp", str(value), {"min": 5, "max": 30, "step": 0.5})
+    living = await setup_room(hass, make_entry(options=opts()))
+    from .conftest import MockConfigEntry
+
+    bedroom_entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Hearth Bedroom",
+        unique_id=BEDROOM,
+        data={"vtherm_entity_id": BEDROOM, "room_name": "Bedroom"},
+        options={"base_comfort_temp": 20.5, "band_min": 18.0, "band_max": 22.0, **opts(), CONF_ARRIVAL_HOLD_MIN: 20},
+    )
+    bedroom = await setup_room(hass, bedroom_entry)
+    await toggle(hass, PAUSED, True)
+    events = async_capture_events(hass, "hearth_arrival_expired")
+    await expect(hass, eta_minutes=540)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert living.arrival_latch and bedroom.arrival_latch
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    hass.states.async_set(BEDROOM, "heat", {**vtherm_attrs(preset="comfort", current=19.0, target=20.5, outdoor=5.0), "friendly_name": "Bedroom"})
+    await hass.async_block_till_done()
+    assert sorted(hass.states.get(EXPECTED).attributes["rooms_started"]) == ["Bedroom", "Living Room"]
+    assert same(hass.states.get(EXPECTED).attributes["expires"], local(today, 22, 0))  # the latest of the two
+    await tick(hass, freezer, local(today, 21, 21))  # the bedroom's own 20 minutes
+    assert presets(services, BEDROOM) == ["comfort", "eco"] and presets(services, VTHERM) == ["comfort"]
+    assert [(e.data["room"], e.data["last"]) for e in events] == [("Bedroom", False)]
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services, VTHERM) == ["comfort", "eco"]
+    assert [(e.data["room"], e.data["last"]) for e in events] == [("Bedroom", False), ("Living Room", True)]
+
+
+# ---------------------------------------------------------------- what the arrival teaches (D72)
+
+
+async def test_an_arrival_run_feeds_the_warming_rate_and_nothing_else(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(18, 0), settings={"learning": True})
+    await expect(hass, arrive_at=local(today, 21, 0).isoformat())
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert presets(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=18.0, target=20.5, outdoor=5.0, hvac_action="heating")  # the room starts to heat, still paused
+    await hass.async_block_till_done()
+    assert room.heating_run is not None and not room.heating_run.tainted
+    await tick(hass, freezer, local(today, 19, 30))
+    set_vtherm(hass, preset="comfort", current=19.2, target=20.5, outdoor=5.0, hvac_action="heating")
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 20, 30))  # the house comes home early: the pause ends mid-run
+    await toggle(hass, PAUSED, False)
+    assert room.heating_run is not None and not room.heating_run.tainted
+    await tick(hass, freezer, local(today, 20, 50))
+    set_vtherm(hass, preset="comfort", current=20.5, target=20.5, outdoor=5.0, hvac_action="idle")
+    await hass.async_block_till_done()
+    assert room.warming_model.n_runs == 1
+    assert room.ledger.entries == [] and not room.standdown_active and room.learning.get("boost_events") is None
+    assert room.last_external_change is None and room.learning["ignored"] == []
+
+
+async def test_a_bump_just_after_the_eta_is_a_preheat_shortfall(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(18, 0), settings={"learning": True})
+    await expect(hass, arrive_at=local(today, 21, 0).isoformat())
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.5, target=20.5, outdoor=5.0, hvac_action="heating")
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 21, 0, 30))
+    await toggle(hass, PAUSED, False)
+    freezer.move_to(local(today, 21, 20))  # clear of the 10 minute settle window
+    human(hass, preset="boost", current=19.9, target=22.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.ledger.entries and room.ledger.entries[-1].bucket == "preheat_shortfall"
+
+
+# ---------------------------------------------------------------- calls, restarts, switches
+
+
+async def test_every_write_an_arrival_makes_carries_the_parent_context(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, state="off")
+    events = async_capture_events(hass, EVENT_CALL_SERVICE)
+    await expect(hass, eta_minutes=60)
+    await tick(hass, freezer, local(today, 15, 1))
+    await cancel(hass)
+    own = [e for e in events if e.data["domain"] in ("climate", "number")]
+    assert {e.data["service"] for e in own} >= {"set_hvac_mode", "set_preset_mode"}
+    assert all(e.context.parent_id == PARENT_CONTEXT_ID and e.context.user_id is None for e in own)
+
+
+async def test_a_restart_mid_arrival_carries_on(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    entry = room.entry
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    assert presets(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert same(hass_storage["hearth.global"]["data"]["arrival"]["eta"], local(today, 21, 0))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.arrival_latch is not None and hass.states.get(EXPECTED).state == "on"
+    assert presets(services) == ["comfort"]  # no second write for the restart
+    await tick(hass, freezer, local(today, 22, 1))
+    assert presets(services) == ["comfort", "eco"]
+    assert room.arrival_latch is None
+
+
+async def test_switching_preheat_off_ends_the_latch_without_restoring(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    await room.async_set_setting("preheat", False)
+    assert room.arrival_latch is None and presets(services) == ["comfort"]
+
+
+async def test_a_persons_change_ends_the_latch_and_stands_down(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer, settings={"learning": True})
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    set_vtherm(hass, preset="comfort", current=19.0, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    freezer.move_to(local(today, 19, 30))
+    human(hass, preset="boost", current=19.0, target=22.0, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert room.arrival_latch is None and room.standdown_active
+    await tick(hass, freezer, local(today, 22, 5))
+    assert presets(services) == ["comfort"]  # a person had it: nothing is put back
+
+
+async def test_the_kill_switch_ends_the_latch(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today, room = await paused_room(hass, hass_storage, services, freezer)
+    await expect(hass, eta_minutes=360)
+    await tick(hass, freezer, local(today, 19, 0, 10))
+    await toggle(hass, "switch.hearth_active", False)
+    assert room.arrival_latch is None
+
+
+async def test_arrival_does_nothing_in_a_room_that_is_not_paused(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
+    today = dt_util.start_of_local_day()
+    await tick(hass, freezer, local(today, 14, 0))
+    seed_store(hass_storage, t_rm=10.0, settings=LIVE)
+    set_vtherm(hass, preset="eco", current=18.0, target=15.0, outdoor=5.0)
+    set_numbers(hass)
+    room = await setup_room(hass, make_entry(options=opts()))
+    await expect(hass, eta_minutes=60)
+    assert room.arrival_plan is None and room.arrival_latch is None
+    assert hass.states.get(EXPECTED).state == "on"  # an arrival can be told before the pause starts
+    await toggle(hass, PAUSED, True)
+    assert room.arrival_plan is not None  # and the room plans for it once the pause begins
+
+
+async def test_the_options_form_carries_the_stay_warm_time(hass: HomeAssistant, hass_storage, services) -> None:
+    seed_store(hass_storage, t_rm=10.0)
+    set_vtherm(hass)
+    set_numbers(hass)
+    entry = make_entry()
+    room = await setup_room(hass, entry)
+    assert room.option(CONF_ARRIVAL_HOLD_MIN) == 60

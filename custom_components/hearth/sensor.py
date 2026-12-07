@@ -209,6 +209,10 @@ def _warming_rate_attrs(room: HearthRoom) -> dict[str, Any]:
 
 def _next_block_state(room: HearthRoom) -> str | None:
     now = dt_util.utcnow()
+    if (hold := room.hold_attributes()) is not None and hold["started"]:
+        return f"{hold['preset']} until {dt_util.as_local(dt_util.parse_datetime(hold['until'])):%H:%M} (hold)"  # D79
+    if (latch := room.arrival_latch) is not None:
+        return f"arrival preheat since {dt_util.as_local(dt_util.parse_datetime(latch['started_at'])):%H:%M}"  # D73
     nxt = room.next_block(now)
     if nxt is None:
         return None
@@ -259,6 +263,22 @@ def _next_block_attrs(room: HearthRoom) -> dict[str, Any]:
         "source_entities": room.source_ids,
         "source_blocked_reason": room.source_blocked_reason,
         "derived_at": room.derived_at.isoformat() if room.derived_at else None,
+        **_arrival_attrs(room),
+        "hold": room.hold_attributes(),  # D79
+        "missed_block": room.missed_block_attributes(),  # D80
+    }
+
+
+def _arrival_attrs(room: HearthRoom) -> dict[str, Any]:
+    """D73: the expected arrival as this room sees it."""
+    arrival = room.hass.data[DOMAIN]["global"].arrival
+    latch = room.arrival_latch
+    plan = room.arrival_plan
+    targeted = room.arrival_targeted(arrival)
+    return {
+        "arrival_eta": arrival.eta.isoformat() if arrival is not None and (targeted or latch) else None,
+        "arrival_start": (latch["started_at"] if latch else (plan.start.isoformat() if plan else None)),
+        "arrival_latched": latch is not None,
     }
 
 
