@@ -92,14 +92,17 @@ class ArrivalExpectedBinarySensor(BinarySensorEntity):
         state = self.hass.data[DOMAIN]["global"]
         arrival = state.arrival
         if arrival is None:
-            return {"eta": None, "source": None, "expires": None, "rooms_started": [], "rooms_waiting": []}
+            return {"eta": None, "source": None, "expires": None, "rooms_started": [], "rooms_waiting": [], "rooms_skipped": []}
         started: list[str] = []
         waiting: list[dict[str, Any]] = []
+        skipped: list[str] = []
         for room in self.hass.data[DOMAIN]["rooms"].values():
             if room.arrival_latch is not None:
                 started.append(room.room_name)
             elif room.arrival_targeted(arrival) and room.arrival_plan is not None:
                 waiting.append({"room": room.room_name, "start": room.arrival_plan.start.isoformat()})
+            elif room.arrival_targeted(arrival) and room.arrival_skipped:
+                skipped.append(room.room_name)  # its thermostat is off and the room's option does not let an arrival turn it on
         expires = state.arrival_expires()
         return {
             "eta": arrival.eta.isoformat(),
@@ -107,4 +110,5 @@ class ArrivalExpectedBinarySensor(BinarySensorEntity):
             "expires": expires.isoformat() if expires else None,
             "rooms_started": sorted(started),
             "rooms_waiting": sorted(waiting, key=lambda w: w["start"]),
+            "rooms_skipped": sorted(skipped),
         }

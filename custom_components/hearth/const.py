@@ -63,6 +63,8 @@ CONF_WARM_BY_PRESETS: Final = "warm_by_presets"
 CONF_SKIPPABLE_FIRST_MORNING: Final = "skippable_first_morning"
 CONF_SCHEDULE_SOURCE: Final = "schedule_source"  # D75: which schedule tool the room follows (SCHEDULE_SOURCES)
 CONF_ARRIVAL_HOLD_MIN: Final = "arrival_hold_min"  # D71: minutes a started room stays warm past the latest ETA when nobody arrives
+CONF_ARRIVAL_TURN_ON: Final = "arrival_turn_on"  # D70 (owner ruling 2026-12-07): an arrival or a hold may turn an off thermostat on
+CONF_ARRIVAL_WINDOW_ENDS: Final = "arrival_window_ends"  # D71 (owner ruling 2026-12-07): an open window ends the room's arrival warm-up
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"
@@ -89,6 +91,8 @@ TIER2_DEFAULTS: Final = {
     CONF_SKIPPABLE_FIRST_MORNING: True,
     CONF_SCHEDULE_SOURCE: DEFAULT_SCHEDULE_SOURCE,
     CONF_ARRIVAL_HOLD_MIN: 60,
+    CONF_ARRIVAL_TURN_ON: False,
+    CONF_ARRIVAL_WINDOW_ENDS: False,
 }
 
 # ------------------------------------------------------------- Tier 1 entity defaults

@@ -9,13 +9,17 @@ from custom_components.hearth.core.arrival import (
     ACT_NONE,
     ACT_START,
     ACT_WAIT,
+    GATE_GO,
+    GATE_SKIP,
     KIND_AT_ETA,
     KIND_NEXT_BLOCK,
     ArrivalRequest,
     decide_arrival,
+    off_thermostat_gate,
     plan_arrival,
     resolve_eta,
     resolve_moment,
+    window_ends_warmup,
 )
 from custom_components.hearth.core.schedule import Schedule
 
@@ -177,3 +181,29 @@ def test_a_time_of_day_means_the_next_time_the_clock_reads_it() -> None:
     assert resolve_moment(time(21, 0), now, TZ) == at(21, 0)
     assert resolve_moment(time(9, 0), now, TZ) == at(9, 0, day=1)
     assert resolve_moment(datetime(2026, 1, 12, 21, 0), now, TZ) == at(21, 0)  # naive: local
+
+
+# ---------------------------------------------------------------- an off thermostat and an open window (owner rulings 2026-12-07)
+
+
+@pytest.mark.parametrize("decision", [ACT_WAIT, ACT_START])
+def test_an_off_thermostat_is_skipped_unless_the_room_may_turn_it_on(decision: str) -> None:
+    assert off_thermostat_gate(decision, thermostat_off=True, turn_on=False) == GATE_SKIP
+    assert off_thermostat_gate(decision, thermostat_off=True, turn_on=True) == GATE_GO
+    assert off_thermostat_gate(decision, thermostat_off=False, turn_on=False) == GATE_GO
+
+
+@pytest.mark.parametrize("decision", [ACT_NONE, ACT_HOLD])
+def test_a_room_with_nothing_to_do_or_already_started_is_never_listed_as_skipped(decision: str) -> None:
+    assert off_thermostat_gate(decision, thermostat_off=True, turn_on=False) == GATE_GO
+
+
+def test_a_window_ends_a_warm_up_only_when_the_option_is_on() -> None:
+    assert window_ends_warmup(True, window_open=True, vtherm_away=False) is True
+    assert window_ends_warmup(False, window_open=True, vtherm_away=False) is False  # the default: the warm-up carries on
+    assert window_ends_warmup(True, window_open=False, vtherm_away=False) is False
+
+
+def test_a_thermostat_that_is_away_never_ends_a_warm_up_in_either_setting() -> None:
+    for option in (True, False):
+        assert window_ends_warmup(option, window_open=True, vtherm_away=True) is False

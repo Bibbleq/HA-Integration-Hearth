@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from custom_components.hearth.core.hold import HoldWindow, block_after_hold, blocks_skipped, hold_start, resolve_hold
+from custom_components.hearth.core.hold import HoldWindow, block_after_hold, blocks_skipped, change_ends_hold, hold_start, resolve_hold
 from custom_components.hearth.core.schedule import Schedule
 
 MON = datetime(2026, 1, 12, tzinfo=UTC)
@@ -67,3 +67,22 @@ def test_blocks_that_begin_inside_the_hold_are_the_ones_it_skips() -> None:
 def test_at_the_end_the_room_applies_whatever_block_is_current_then() -> None:
     assert block_after_hold(SCHEDULE, UTC, at(23, 0)).preset == "eco"  # the 22:30 block, not the one the hold began in
     assert block_after_hold(SCHEDULE, UTC, at(18, 0)).preset == "comfort"
+
+
+# ---------------------------------------------------------------- what a change nobody asked Hearth for does to a hold (owner ruling 2026-12-07)
+
+
+@pytest.mark.parametrize("dormant", [False, True])
+@pytest.mark.parametrize("started", [False, True])
+def test_a_persons_change_always_ends_a_hold(started: bool, dormant: bool) -> None:
+    assert change_ends_hold(started, human=True, dormant=dormant) is True
+
+
+@pytest.mark.parametrize("dormant", [False, True])
+def test_an_automations_change_never_ends_a_hold_that_is_waiting(dormant: bool) -> None:
+    assert change_ends_hold(False, human=False, dormant=dormant) is False
+
+
+def test_an_automations_change_ends_a_started_hold_only_outside_a_pause() -> None:
+    assert change_ends_hold(True, human=False, dormant=False) is True
+    assert change_ends_hold(True, human=False, dormant=True) is False
