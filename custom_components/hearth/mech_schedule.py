@@ -247,8 +247,8 @@ class ScheduleMixin:
             # A manual change after this block started stands until the next block.
             self.sched.update({"applied_key": desired.key, "applied_at": now.isoformat(), "applied_by": "manual"})
             return
-        if self.snapshot.preset != desired.preset:
-            await self.async_set_preset(desired.preset, now, reason)
+        if self.snapshot.preset != desired.preset and not await self.async_set_preset(desired.preset, now, reason):
+            return  # D82: not applied. The block is still owed and the next evaluation (a short retry is already armed) writes it
         self.sched.update({"applied_key": desired.key, "applied_at": now.isoformat(), "applied_by": reason})
 
     # ------------------------------------------------------------- preheat latch
