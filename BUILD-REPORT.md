@@ -166,6 +166,9 @@ real Versatile Thermostat or a real weather integration:
     - A started hold replaced by one that has not started yet, then cleared or run out in a paused house, now puts the room
       back and fires `hearth_arrival_expired`: the waiting hold carries the preset the room is still on
       (`mech_hold.async_service_hold`, `_end_hold`; D79).
+    - Expiry or cancel of an arrival latch or a hold while the VTherm is unavailable or not ready no longer forgets it without
+      restoring: it is kept, marked `ending` (persisted), and put back with its event once the VTherm is back
+      (`mech_arrival._defer_put_back`, `mech_hold._end_hold`; D66, D71, D79).
 - **0.7.5**: three faults from the night of 2026-10-25/26, the first morning on 0.7.4 (which otherwise held: one comfort
   write per preheat, no eco flaps, one warming run learnt per live room).
   - A VTherm reload mid-preheat (D66): `unavailable` and `is_ready: false` are transient dormancy. The preheat latch and

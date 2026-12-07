@@ -15,7 +15,7 @@ from pytest_homeassistant_custom_component.common import async_capture_events, a
 from custom_components.hearth.const import DOMAIN
 from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 
-from .conftest import make_entry, seed_store, set_numbers, set_vtherm, setup_room
+from .conftest import VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room
 from .test_arrival import DORMANT, LIVE, NEXT, paused_room, presets, same
 from .test_forecast_skip import local
 from .test_pause_and_origin import PAUSED, human, toggle
@@ -179,6 +179,56 @@ async def test_a_chain_of_replacements_that_runs_out_still_puts_the_room_back(ha
     await tick(hass, freezer, local(today, 12, 31))
     assert presets(services)[-1] == "eco" and room.hold_state is None
     assert len(expired) == 1
+
+
+async def _started_hold(hass, hass_storage, services, freezer):
+    today, room = await paused_room(hass, hass_storage, services, freezer, at=(12, 0))
+    await hold(hass, preset="comfort", minutes=60)
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort"]
+    return today, room
+
+
+async def test_a_hold_that_runs_out_while_the_vtherm_is_away_is_put_back_when_it_returns(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    today, room = await _started_hold(hass, hass_storage, services, freezer)
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    freezer.move_to(local(today, 12, 58))
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await tick(hass, freezer, local(today, 13, 1))
+    assert room.hold_state is not None and room.hold_started and presets(services) == ["comfort"]
+    assert ended == [] and expired == []
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort", "eco"] and room.hold_state is None
+    assert [e.data["why"] for e in ended] == ["expired"]
+    assert len(expired) == 1 and expired[0].data["restored"] is True and expired[0].data["source"] == "hold"
+
+
+async def test_a_hold_cleared_while_the_vtherm_is_away_waits_for_it_and_survives_a_restart(
+    hass: HomeAssistant, hass_storage, services, hvac, freezer
+) -> None:
+    today, room = await _started_hold(hass, hass_storage, services, freezer)
+    entry = room.entry
+    ended = async_capture_events(hass, "hearth_hold_ended")
+    expired = async_capture_events(hass, "hearth_arrival_expired")
+    freezer.move_to(local(today, 12, 20))
+    hass.states.async_set(VTHERM, "unavailable", {})
+    await hass.async_block_till_done()
+    await clear(hass)
+    assert room.hold_state is not None and room.hold_state["ending"] == "cleared" and ended == []
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    room = hass.data[DOMAIN]["rooms"][entry.entry_id]
+    assert room.hold_state is not None and presets(services) == ["comfort"]
+    set_vtherm(hass, preset="comfort", current=18.5, target=20.5, outdoor=5.0)
+    await hass.async_block_till_done()
+    assert presets(services) == ["comfort", "eco"] and room.hold_state is None
+    assert [e.data["why"] for e in ended] == ["cleared"] and len(expired) == 1 and expired[0].data["reason"] == "cleared"
 
 
 async def test_an_open_window_makes_the_hold_wait(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:

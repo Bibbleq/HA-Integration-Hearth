@@ -271,10 +271,13 @@ class ArrivalMixin(HoldMixin):
         elif (blocked := self._driver_blocked(paused=paused, starting=False, started_at=started, now=now)) is not None:
             reason = blocked
         elif paused:
+            ending = latch.get("ending")  # a put-back that is waiting for the VTherm: keeps the reason it began with
             if arrival is None or not targeted:
-                reason, put_back = "cancelled", True
+                reason, put_back = ending or "cancelled", True
             elif now >= self.arrival_expires(arrival):
-                reason, put_back = "expired", True
+                reason, put_back = ending or "expired", True
+            elif ending:
+                latch.pop("ending")  # the ETA was moved later while the VTherm was away: carry on
         elif self.standdown_active and self.standdown.cause != STANDDOWN_TIMED_PRESET:
             reason = "standdown"
         elif self.skip_active:
@@ -284,7 +287,10 @@ class ArrivalMixin(HoldMixin):
         if reason is None:
             await self._reassert_driven_preset(now, latch["preset"], "arrival")
             return
-        await self._end_arrival(now, reason, put_back=put_back, fire=put_back and reason == "expired")
+        if put_back and self._put_back_waits():
+            self._defer_put_back(latch, reason, "arrival")
+            return
+        await self._end_arrival(now, reason, put_back=put_back, fire=put_back and (reason == "expired" or "ending" in latch))
 
     async def _end_arrival(self, now: datetime, reason: str, *, put_back: bool, fire: bool) -> None:
         """End the latch. `put_back` writes the recorded preset back; `fire` announces it (expiry and cancel while paused)."""
@@ -313,6 +319,9 @@ class ArrivalMixin(HoldMixin):
         if self.arrival_latch is None:
             return
         paused = self.dormant_reason == DORMANT_PAUSED
+        if paused and self._put_back_waits():
+            self._defer_put_back(self.arrival_latch, reason, "arrival")
+            return
         await self._end_arrival(dt_util.utcnow(), reason, put_back=paused, fire=paused and reason == "cancelled")
 
     def _drop_arrival_latch(self, now: datetime, reason: str) -> None:
@@ -329,6 +338,24 @@ class ArrivalMixin(HoldMixin):
         self.sched["preheat_changed_at"] = now.isoformat()
         self._mark_settle("preheat", now)
         self._diagnostic("arrival", f"Arrival preheat ended: {reason}")
+
+    # ------------------------------------------------------------- a put-back that has to wait
+
+    def _put_back_waits(self) -> bool:
+        """D66: the VTherm is unavailable or not ready (a reload, a dropped connection). Nothing can be written to it, and
+        forgetting the latch or hold now would leave the room on the preset Hearth set, for good."""
+        return self._underlying_dormancy() in DORMANT_TRANSIENT
+
+    def _defer_put_back(self, record: dict[str, Any], why: str, source: str) -> None:
+        """Keep the latch or hold, marked as ending, until the VTherm is back: it is put back and announced then, once.
+
+        The mark is persisted with the record, so a restart in this state carries on. The first reason stands.
+        """
+        if "ending" in record:
+            return
+        record["ending"] = why
+        self._diagnostic(source, f"Put-back waits for the thermostat to come back ({why})")
+        self._schedule_save()
 
     # ------------------------------------------------------------- shared writes
 
