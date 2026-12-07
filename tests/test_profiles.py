@@ -468,6 +468,66 @@ async def test_the_cold_morning_setback_ends_before_the_night_temperature_is_rep
     assert eco_writes(services)[-1] == 18.0  # ... then the profile's value
 
 
+async def test_the_night_temperature_goes_back_when_the_profile_ends_with_the_setback_active(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """Guests night 18 over a normal 15; the cold-morning setback raises eco 18 -> 19; Normal comes before the morning restore.
+    The setback must give eco back first (to the profile's 18), and then the profile's own restore puts 15 back."""
+    room = await live_room(hass, hass_storage, env, freezer, settings={"setback": True})
+    await pick(hass, "Guests")
+    assert eco_writes(services) == [18.0] and room.prof["night"] == {"found": 15.0, "written": 18.0}
+    hass.states.async_set(ECO_NUMBER, "18.0", {"min": 5, "max": 30, "step": 0.5})
+    await hass.async_block_till_done()
+    room.setback.update({"active": True, "night_of": dt_util.now().date().isoformat(), "eco_base": 18.0, "eco_target": 19.0, "applied_at": None})
+    hass.states.async_set(ECO_NUMBER, "19.0", {"min": 5, "max": 30, "step": 0.5})  # the setback's raise
+    await hass.async_block_till_done()
+    await pick(hass, "Normal")
+    assert room.setback["active"] is False
+    assert eco_writes(services) == [18.0, 18.0, 15.0]  # setback gives back the profile's value, then the profile gives back the normal one
+    assert "night" not in room.mechanisms.get("profile", {})
+
+
+async def test_a_person_changing_eco_during_the_setback_is_still_left_alone_when_the_profile_ends(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer, settings={"setback": True})
+    await pick(hass, "Guests")
+    room.setback.update({"active": True, "night_of": dt_util.now().date().isoformat(), "eco_base": 18.0, "eco_target": 19.0, "applied_at": None})
+    hass.states.async_set(ECO_NUMBER, "17.0", {"min": 5, "max": 30, "step": 0.5})  # neither Hearth's 18 nor the setback's 19
+    await hass.async_block_till_done()
+    await pick(hass, "Normal")
+    assert eco_writes(services) == [18.0]
+    assert "night" not in room.mechanisms.get("profile", {})
+
+
+async def test_the_night_temperature_goes_back_when_the_profile_ends_in_a_paused_house(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    """The spec says the value goes back when the profile ends. It used to wait for somebody to come home."""
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    hass.states.async_set(ECO_NUMBER, "18.0", {"min": 5, "max": 30, "step": 0.5})
+    await hass.async_block_till_done()
+    await toggle(hass, PAUSED, True)
+    await pick(hass, "Normal")
+    assert room.dormant_reason == "paused"
+    assert eco_writes(services) == [18.0, 15.0]
+    assert "night" not in room.mechanisms.get("profile", {})
+
+
+async def test_a_night_temperature_changed_meanwhile_is_not_put_back_in_a_paused_house(
+    hass: HomeAssistant, hass_storage, env, services, freezer
+) -> None:
+    room = await live_room(hass, hass_storage, env, freezer)
+    await pick(hass, "Guests")
+    hass.states.async_set(ECO_NUMBER, "17.0", {"min": 5, "max": 30, "step": 0.5})
+    await hass.async_block_till_done()
+    await toggle(hass, PAUSED, True)
+    await pick(hass, "Normal")
+    assert eco_writes(services) == [18.0]
+    assert "night" not in room.mechanisms.get("profile", {})
+
+
 # ---------------------------------------------------------------- learning and forecast skip
 
 

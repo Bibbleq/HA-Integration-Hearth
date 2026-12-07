@@ -1014,9 +1014,12 @@ what was there (`found`) and what it wrote (`written`). When the profile ends it
 still holds `written` (the D61 rule); if someone changed it meanwhile theirs stands. Moving from one profile straight to
 another keeps the original `found`; an eco edited between the two becomes the new normal. It is written only when Hearth
 drives the room (global switch on, not observing, schedule switch on) and the room is not dormant; the global switch off
-is the one dormancy that still lets the old value go back, because that hands the room back. If the cold-morning setback
-is active when the value changes, it is ended first (so it does not put a stale value back); the setback's own bedtime
-decision then works from the profile's value, as the spec asks. Unloading the room does not restore eco: the record is
+and a paused house are the two dormancies that still let the old value go back, because the profile has ended and the spec
+says the value goes back then (a profile still on writes nothing to a paused room). If the cold-morning setback is
+active when the value changes or goes back, it is ended first (so it does not put a stale value back); eco is judged
+as it was before the setback raised it, so a setback that is active as the profile ends neither hides the record nor
+leaves the profile's value as the new normal; the setback's own bedtime decision then works from the profile's value,
+as the spec asks. Unloading the room does not restore eco: the record is
 kept and the selection persists, so a reload carries on. The clamp is the room's comfort band maximum; a value above it
 (the band was lowered after the profile was saved) is refused, logged once and tried again on the next reload.
 
