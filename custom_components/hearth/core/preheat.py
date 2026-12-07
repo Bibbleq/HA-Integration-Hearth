@@ -188,3 +188,70 @@ class HeatingRun:
             tainted=bool(data.get("tainted", False)),
             taint_reason=data.get("taint_reason"),
         )
+
+
+def rate_basis(model: WarmingModel, learned: bool, min_runs: int = 5) -> str:
+    """Where a warming rate came from (D68): the delta-aware fit, the median of observed rates, or the default."""
+    if not learned:
+        return "default"
+    return "fit" if model.n_runs >= min_runs else "median"
+
+
+@dataclass(frozen=True)
+class TimeToComfort:
+    """How long a room would take to reach its comfort target from now (D69)."""
+
+    minutes: float  # uncapped estimate, 0 when at or above target
+    target: float
+    deficit: float
+    rate: float
+    basis: str
+    capped_lead: float  # what preheat would use: the same estimate held to max_preheat_min
+
+
+def time_to_comfort(
+    model: WarmingModel,
+    target: float | None,
+    current: float | None,
+    t_out: float | None,
+    *,
+    safety_factor: float = 1.15,
+    max_preheat_min: float = 120.0,
+    min_runs: int = 5,
+    default_rate: float = 1.0,
+    rate_min: float = 0.3,
+    rate_max: float = 3.0,
+    early_min_runs: int = 2,
+) -> TimeToComfort | None:
+    """Time to comfort from the room's own warming rate, or None when the target or the room temperature is unknown.
+
+    Uses the same `warming_rate` and `lead_minutes` as the preheat plan, without the preheat cap on the headline number.
+    """
+    if target is None or current is None:
+        return None
+    rate, learned = warming_rate(
+        model,
+        target,
+        t_out,
+        min_runs=min_runs,
+        default_rate=default_rate,
+        rate_min=rate_min,
+        rate_max=rate_max,
+        early_min_runs=early_min_runs,
+    )
+    deficit = target - current
+    minutes = lead_minutes(deficit, rate, safety_factor=safety_factor, max_preheat_min=float("inf"))
+    capped = lead_minutes(deficit, rate, safety_factor=safety_factor, max_preheat_min=max_preheat_min)
+    basis = rate_basis(model, learned, min_runs)
+    if basis == "fit" and t_out is None:
+        basis = "median"  # warming_rate fell back to the median of observed rates: the fit needs an outdoor reading
+    return TimeToComfort(minutes, target, deficit, rate, basis, capped)
+
+
+def slowest_room(values: dict[str, float | None]) -> tuple[str, float] | None:
+    """The room with the largest time to comfort, or None when no room has a value. Ties go to the first named."""
+    best: tuple[str, float] | None = None
+    for name, minutes in values.items():
+        if minutes is not None and (best is None or minutes > best[1]):
+            best = (name, minutes)
+    return best

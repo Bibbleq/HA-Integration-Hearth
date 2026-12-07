@@ -199,6 +199,12 @@
       "warming_rate": {
         "name": "Warming rate"
       },
+      "time_to_comfort": {
+        "name": "Time to comfort"
+      },
+      "time_to_comfort_max": {
+        "name": "Time to comfort max"
+      },
       "next_block": {
         "name": "Next block"
       },
