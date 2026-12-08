@@ -1126,3 +1126,72 @@ entities, so "not a Scheduler entity" cannot be saved; "does not exist" and "tar
 
 Not built here: profiles in an ha-chauffage room (a later release; the schedule is the only part that is a pointer, and
 `source_ids` is where it would change), and the Home Assistant automation that drives the select (README example).
+
+
+## D82. A write that fails is owed, not applied
+
+On 2026-12-07 Home Assistant refused further events while an automation was setting 13 thermostats' HVAC modes at start
+(its "more than 10000 events were queued" guard). Hearth's preset write to the Office raised, and the room's state
+afterwards said the eco block had been applied, with a write-log entry for it. Nothing retried it and the room stayed on
+the wrong preset until corrected by hand.
+
+**Rule.** A call to the outside world that fails (the service raised, or the wrapper returned False) leaves Hearth's state
+saying the write is still owed. `applied_key`, `applied_at`, `last_written`, `last_write`, restore records, the arrival
+latch, a hold's `started_at`, a skip's or setback's active flag, `_managed_ids` and `_taken_ids` do not advance. The
+decision that led to the write is made again on the next evaluation, which finds it still wanted and writes it.
+
+**The write log.** The log is written before the call, because the VTherm's state change can reach `_on_vtherm_change`
+before the call returns and has to be read as Hearth's. If the call then fails the record is taken back
+(`WriteLog.discard`, by identity). The alternative, recording only after success, would let that early state change read
+as a person's. A record left behind by a write that did not happen is worse: a person setting the same preset within
+`write_match_window_s` would pass for Hearth. The cost of taking it back is the call that raised after the change had
+landed anyway, which now reads as a change by somebody else; the failure seen in the house is raised before anything is
+sent, and a change Hearth did not expect is the safer error.
+
+**The retry.** A failure arms one re-evaluation of the room after `write_retry_s` (Tier 3, default 30 s), never more than
+one pending per room, cancelled when the room unloads. A retry that fails again waits twice as long as the last, up to
+`poll_interval_min`, and the counter starts over when an evaluation gets everything written (`core.retry.retry_delay`).
+Nothing re-evaluates at once after a failure: a write that keeps failing costs one attempt per delay, plus whatever the
+room's other triggers (VTherm events, the poll) ask for anyway. The log says the first failure of each write, then at most
+once per `write_failure_log_min` (Tier 3, default 15) with the number of attempts, then once when it goes through
+(`core.retry.WriteFailures`). `diagnostics` lists what is owed (`writes_owed`).
+
+**Paths.** The schedule block (`applied_key`), preset and preset-number writes, the arrival and hold start (and the thermostat
+turned on before them), the put-back at the end of an arrival or hold (the latch or hold stays, marked `ending`, and goes
+again; each step is marked done so a retry does the steps that are left), a hold that comes back from a window or safety,
+the forecast skip's start and end, the setback's decision and restore, the profile's night temperature, the Scheduler
+switches at take-over, hand-back and re-assert, and the restore of a `hearth.boost` temperature. A start that turned the
+thermostat on and then failed to set the preset remembers that for 15 minutes (`pending_restore`), so the retry, which finds
+the thermostat on, still turns it off again when it ends. A write that is refused rather than failed (outside the band, no
+number entity) is not retried: asking again is refused again.
+
+**Not covered.** The hand-back on unload, and a room's removal: there is no later evaluation, so a switch-on that fails is
+logged and the schedules are left off.
+
+## D83. Entities publish only when something changed
+
+D56 gave each room entity a fingerprint so a room update that changed nothing wrote nothing. Two things were left. The three
+house-level entities (`binary_sensor.hearth_arrival_expected`, `sensor.hearth_time_to_comfort_max` and the two global
+switches) wrote on every update of every room, and a state write fires `state_reported` even when nothing changed, so each
+room evaluation added one write per house entity, per room. And the fingerprint compared Python values: `1`, `1.0` and `True`
+are equal in Python and three different attribute values in Home Assistant, so a change from one to another would have been
+skipped.
+
+`entity.PublishOnChange` is the one place that decides. `publication(entity)` is the entity's availability, state, icon,
+capability attributes, state attributes and extra attributes as sorted-key JSON text (a non-JSON value by its text), so it
+compares what Home Assistant would write. `_publish_if_changed()` is what an update signal calls; it writes only if that
+text differs from the last write. `async_write_ha_state` is overridden to record what it wrote, whoever calls it (Home
+Assistant's first write, a switch or select handler), so the comparison is always with what is on screen. A value that cannot
+be written out as text means "unknown" and is written. `HearthEntity` (every room entity, including the profile select)
+and the house-level entities use it; a room entity ignores another room's update by entry id before it gets that far.
+Entities that read the clock still update, because they are compared on each update and a different value is a write; they
+are not woken by the clock itself, as before.
+
+A room evaluation that changes nothing now writes no Hearth entity at all (before: the two house entities, once each).
+The user handlers (switch, number, select) publish only if their entity has not already been published by the evaluation
+they triggered.
+
+Looking for a self-sustaining evaluation, none was found: a VTherm state change asks for one evaluation, and an evaluation
+that changes nothing writes nothing to the VTherm, so it asks for none. The only evaluation that asks for another is a
+failed write (D82), and that is delayed and backs off. Coalescing the evaluations that several triggers ask for at the same
+moment (the poll, a decision-time tick and a block timer) was considered and not built: it would delay a write.

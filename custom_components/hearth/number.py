@@ -115,4 +115,4 @@ class HearthNumber(HearthEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self.room.async_set_setting(self._key, float(value))
-        self.async_write_ha_state()
+        self._publish_if_changed()

@@ -1,9 +1,12 @@
-"""Base entity for Hearth."""
+"""Base entities for Hearth.
+
+Every Hearth entity publishes only when what it would publish has changed (D83): `PublishOnChange` is the one place that
+decides, and the room entities and the house-level ones all use it.
+"""
 
 from __future__ import annotations
 
-import copy
-from typing import Any
+import json
 
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -14,7 +17,57 @@ from .const import DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
 from .room import HearthRoom
 
 
-class HearthEntity(Entity):
+def publication(entity: Entity) -> str | None:
+    """Everything the entity would write to the state machine, as one string, or None if it cannot be worked out.
+
+    JSON text rather than the values themselves: Home Assistant stores a `1` and a `1.0` (and a `True`) as different
+    attribute values, and Python's `==` calls them equal, so comparing the values would skip a write that changes what
+    is shown. Keys are sorted (their order is not part of the state), a datetime or other non-JSON value is compared by its
+    text, and a value that cannot be written out at all means "unknown": the caller then writes, as it would have before.
+    """
+    try:
+        return json.dumps(
+            [
+                entity.available,
+                entity.state,
+                entity.icon,
+                entity.capability_attributes,
+                entity.state_attributes,
+                entity.extra_state_attributes,
+            ],
+            sort_keys=True,
+            default=str,
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+class PublishOnChange:
+    """Mixin for an entity that is told "something changed" far more often than its own state does.
+
+    A state write fires an event even when nothing changed (`state_reported`), and each of those is a message every
+    listener in Home Assistant has to handle. `_publish_if_changed` is the call to make from an update signal: it writes
+    only if the state, availability, icon or any attribute differs from what the entity last wrote. Every write, from
+    whatever caller (Home Assistant's own first write, a switch or select handler), records what it wrote, so the
+    comparison is always against what is on screen. Put it before the platform's entity class in the bases.
+    """
+
+    _last_published: str | None = None
+
+    @callback
+    def _publish_if_changed(self) -> None:
+        current = publication(self)
+        if current is not None and current == self._last_published:
+            return
+        self.async_write_ha_state()
+
+    @callback
+    def async_write_ha_state(self) -> None:
+        self._last_published = publication(self)
+        super().async_write_ha_state()  # type: ignore[misc]
+
+
+class HearthEntity(PublishOnChange, Entity):
     """An entity attached to one room's device."""
 
     _attr_has_entity_name = True
@@ -39,30 +92,9 @@ class HearthEntity(Entity):
 
     @callback
     def _on_room_update(self, entry_id: str) -> None:
-        if entry_id == self.room.entry_id:
-            self._write_if_changed()
+        if entry_id == self.room.entry_id:  # another room's update is none of this entity's business
+            self._publish_if_changed()
 
     @callback
     def _on_global_update(self) -> None:
-        self._write_if_changed()
-
-    @callback
-    def _write_if_changed(self) -> None:
-        """Write state only when it differs from the last write (D56).
-
-        A room update fires on every VTherm state change, roughly every 20 s per VTherm, and used to rewrite all of the
-        room's entities each time; during a startup event storm that multiplied every incoming event.
-        """
-        if self._fingerprint() == getattr(self, "_last_fingerprint", None):
-            return
-        self.async_write_ha_state()
-
-    @callback
-    def async_write_ha_state(self) -> None:
-        # Every write records what it wrote, including writes from switch/number handlers and HA's own first write,
-        # so a later room update never compares against a state that is no longer on screen.
-        self._last_fingerprint = self._fingerprint()
-        super().async_write_ha_state()
-
-    def _fingerprint(self) -> tuple[Any, ...]:
-        return (self.available, self.state, self.icon, copy.deepcopy(self.extra_state_attributes))
+        self._publish_if_changed()

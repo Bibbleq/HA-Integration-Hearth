@@ -17,6 +17,7 @@ from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant, c
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     EventStateChangedData,
+    async_call_later,
     async_track_state_change_event,
     async_track_time_change,
     async_track_time_interval,
@@ -66,7 +67,8 @@ from .const import (
     TIER2_DEFAULTS,
 )
 from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, comfort_target, seed_running_mean
-from .core.override import WriteLog
+from .core.override import WriteLog, WriteRecord
+from .core.retry import LOG_AGAIN, LOG_FIRST, WriteFailures, retry_delay
 from .mech_arrival import ArrivalMixin
 from .mech_learning import LearningMixin
 from .mech_profile import ProfileMixin
@@ -113,6 +115,13 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         self._unsubs: list[CALLBACK_TYPE] = []
         self._evaluating = False
         self._pending_evaluate = False
+        # D82: a write that failed is owed. In memory only: a restart evaluates afresh and finds it still owed.
+        self._write_failures = WriteFailures()
+        self._retry_unsub: CALLBACK_TYPE | None = None
+        self._retry_attempt = 0  # retries scheduled since an evaluation last got everything written
+        self._eval_write_failed = False
+        self._no_retry = False  # the room is unloading or was never set up: nothing is re-evaluated for it
+        self._write_failure_transient = False  # the last preset-number write failed in the service call (worth trying again), not by refusal
 
         # Persistent state
         self.settings: dict[str, Any] = {}
@@ -312,6 +321,8 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         self._stop_schedule_timer()
         self._stop_driver_timer()
         self._cancel_coalesce_timer()
+        self._no_retry = True
+        self._cancel_write_retry()
         if restore_night:
             await self.async_restore_night_on_leaving(dt_util.utcnow(), "disabled")
         await self.async_source_unload()
@@ -482,15 +493,19 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
 
     async def _async_evaluate(self, reason: str, force_write: bool) -> None:
         now = dt_util.utcnow()
+        self._eval_write_failed = False
         self.snapshot = self.vtherm.snapshot()
         self._sample_outdoor(now)
         self._maybe_roll(now)
+        self._maybe_restore_boost_temp(now)  # a boost restore that failed (D82) is due again; otherwise nothing until the boost ends
         self._update_dormant()
         self._handle_resume()
         await self._reconcile_source(now)
         await self._reconcile_profile(now)
         await self._evaluate_adaptive(now, force_write)
         await self._evaluate_mechanisms(now, reason)
+        if not self._eval_write_failed:
+            self._retry_attempt = 0  # everything owed went through (or nothing was): the next failure starts the backoff afresh
         self.last_evaluated = now
         self._schedule_save()
         async_dispatcher_send(self.hass, SIGNAL_ROOM_UPDATE, self.entry_id)
@@ -609,48 +624,131 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         return await self.async_write_preset_temp(preset, desired, lo, hi, now, "adaptive")
 
     async def async_write_preset_temp(self, preset: str, value: float, lo: float, hi: float, now: datetime, reason: str) -> bool:
-        """The single write path for preset temperatures. Records the write before making it."""
+        """The single write path for preset temperatures.
+
+        The write is logged before the call, because the VTherm's state change can reach `_on_vtherm_change` before the
+        call returns and must be read as ours. If the call then fails the record is taken back (D82): it says Hearth
+        wrote something it did not, and a later change by somebody else to the same value would pass for ours. Returns
+        False when nothing was written; `_write_failure_transient` says whether it is worth trying again (the service
+        raised) or not (refused: no entity, outside the band).
+        """
+        key = f"preset_temp:{preset}"
+        record: WriteRecord | None = None
+        self._write_failure_transient = False
         try:
             entity_id = self.vtherm.preset_number_entity(preset)
             if entity_id is None:
                 raise ClampViolation(f"no number entity for preset {preset}")
-            self.write_log.record(entity_id, value, now, reason)
+            record = self.write_log.record(entity_id, value, now, reason)
             await self.vtherm.write_preset_temp(preset, value, lo, hi)
         except ClampViolation as err:
+            self._take_back(record)
             _LOGGER.error("%s: write refused: %s", self.room_name, err)
             self._diagnostic("clamp_violation", str(err))
             return False
         except Exception as err:  # noqa: BLE001 - a failed service call must never take the controller down
-            _LOGGER.warning("%s: writing %s=%s failed: %s", self.room_name, preset, value, err)
+            self._take_back(record)
+            self._write_failure_transient = True
+            self.note_write_failed(key, f"writing {preset}={value}", err)
             return False
+        self.note_write_ok(key, f"writing {preset}={value}")
         self.last_written[preset] = value
         self.last_write = {"preset": preset, "value": value, "at": now.isoformat(), "reason": reason}
         _LOGGER.info("%s: wrote %s preset temp %.1f C (%s)", self.room_name, preset, value, reason)
         return True
 
     async def async_set_preset(self, preset: str, now: datetime, reason: str) -> bool:
-        """The single write path for preset switches. Records the write before making it."""
-        self.write_log.record(self.vtherm.entity_id, preset, now, reason)
+        """The single write path for preset switches. Logged before the call and taken back if it fails (D82)."""
+        record = self.write_log.record(self.vtherm.entity_id, preset, now, reason)
         try:
             await self.vtherm.set_preset(preset)
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("%s: setting preset %s failed: %s", self.room_name, preset, err)
+            self._take_back(record)
+            self.note_write_failed("preset", f"setting preset {preset}", err)
             return False
+        self.note_write_ok("preset", f"setting preset {preset}")
         self.last_write = {"preset": preset, "value": preset, "at": now.isoformat(), "reason": reason}
         _LOGGER.info("%s: switched preset to %s (%s)", self.room_name, preset, reason)
         return True
 
     async def async_set_target(self, target: float, now: datetime, reason: str) -> bool:
-        """Put a manual setpoint back (the room was found on preset none). Records the write before making it."""
-        self.write_log.record(self.vtherm.entity_id, target, now, reason)
+        """Put a manual setpoint back (the room was found on preset none). Logged before the call, taken back if it fails (D82)."""
+        record = self.write_log.record(self.vtherm.entity_id, target, now, reason)
         try:
             await self.vtherm.set_temperature(target)
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("%s: setting the target %s failed: %s", self.room_name, target, err)
+            self._take_back(record)
+            self.note_write_failed("target", f"setting the target {target}", err)
             return False
+        self.note_write_ok("target", f"setting the target {target}")
         self.last_write = {"preset": None, "value": target, "at": now.isoformat(), "reason": reason}
         _LOGGER.info("%s: set the target to %s (%s)", self.room_name, target, reason)
         return True
+
+    async def async_set_hvac_mode(self, hvac_mode: str, now: datetime, reason: str) -> bool:
+        """Turn the thermostat on or back off (an arrival or a hold). Logged before the call, taken back if it fails (D82)."""
+        record = self.write_log.record(self.vtherm.entity_id, f"hvac_{hvac_mode}", now, reason)
+        try:
+            await self.vtherm.set_hvac_mode(hvac_mode)
+        except Exception as err:  # noqa: BLE001
+            self._take_back(record)
+            self.note_write_failed("hvac_mode", f"turning the thermostat {hvac_mode}", err)
+            return False
+        self.note_write_ok("hvac_mode", f"turning the thermostat {hvac_mode}")
+        return True
+
+    # ------------------------------------------------------------- failed writes (D82)
+
+    def _take_back(self, record: WriteRecord | None) -> None:
+        if record is not None:
+            self.write_log.discard(record)
+
+    def note_write_failed(self, key: str, what: str, err: Exception | str | None = None) -> None:
+        """A call to the outside world failed. The caller has left its own state saying the write is still owed; this logs
+        it sparingly (the first failure, then at most once per `write_failure_log_min`) and arms the one short retry."""
+        self._eval_write_failed = True
+        now = dt_util.utcnow()
+        verdict, failure = self._write_failures.failed(key, now, timedelta(minutes=float(self.const("write_failure_log_min"))))
+        if verdict == LOG_FIRST:
+            _LOGGER.warning("%s: %s failed, will try again: %s", self.room_name, what, err)
+        elif verdict == LOG_AGAIN:
+            _LOGGER.warning(
+                "%s: %s is still failing (%d attempts since %s): %s",
+                self.room_name,
+                what,
+                failure.count,
+                dt_util.as_local(failure.first_at).strftime("%H:%M"),
+                err,
+            )
+        else:
+            _LOGGER.debug("%s: %s failed again (%d attempts): %s", self.room_name, what, failure.count, err)
+        self._arm_write_retry()
+
+    def note_write_ok(self, key: str, what: str) -> None:
+        """A write went through. If it had been failing, say so once."""
+        if (failure := self._write_failures.succeeded(key)) is not None:
+            _LOGGER.info("%s: %s went through after %d failed attempts", self.room_name, what, failure.count)
+
+    def _arm_write_retry(self) -> None:
+        """One re-evaluation after a short delay, never more than one pending. It is the periodic tick's job to carry on
+        after that, so a write that keeps failing costs one evaluation per delay (30 s, doubling to the poll interval)."""
+        if self._retry_unsub is not None or self._no_retry:
+            return
+        base = float(self.const("write_retry_s"))
+        cap = float(self.const("poll_interval_min")) * 60
+        delay = retry_delay(self._retry_attempt, base, cap)
+        self._retry_attempt += 1
+        self._retry_unsub = async_call_later(self.hass, delay, self._on_write_retry)
+
+    def _cancel_write_retry(self) -> None:
+        if self._retry_unsub is not None:
+            self._retry_unsub()
+            self._retry_unsub = None
+
+    @callback
+    def _on_write_retry(self, _now) -> None:
+        self._retry_unsub = None
+        self.hass.async_create_task(self.async_evaluate("write_retry"))
 
     # ------------------------------------------------------------- services
 
@@ -675,6 +773,7 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
             "last_written": self.last_written,
             "last_write": self.last_write,
             "write_log": self.write_log.to_list()[-20:],
+            "writes_owed": self._write_failures.to_dict(),
             "mechanisms": self._dump_mechanisms(),
             "last_external_change": self.last_external_change,
             "forecast_fresh": self.forecast_fresh(dt_util.utcnow()),
@@ -695,6 +794,7 @@ async def async_restore_night_on_removal(hass: HomeAssistant, entry: ConfigEntry
     if DOMAIN not in hass.data or entry.entry_id in hass.data[DOMAIN]["rooms"]:
         return
     room = HearthRoom(hass, entry)
+    room._no_retry = True  # short-lived: a failed write is logged, not retried
     await room._async_load()
     if room._profile_state().get("night") is None:
         return

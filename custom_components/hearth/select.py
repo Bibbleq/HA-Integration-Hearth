@@ -51,4 +51,4 @@ class RoomProfileSelect(HearthEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.room.async_select_profile(option)
-        self.async_write_ha_state()
+        self._publish_if_changed()

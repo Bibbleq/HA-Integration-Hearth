@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (760 tests at 0.8.0: 328 pure-core, 432 HA-level) | green on CI |
+| pytest (798 tests at 0.8.1: 338 pure-core, 460 HA-level) | green locally; CI to confirm |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,6 +100,27 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **0.8.1**: a failed write is owed, not applied (D82), and Hearth entities publish only when something changed (D83). Found on
+  the house on 2026-12-07: at start an automation set 13 thermostats' HVAC modes at once, Home Assistant's runaway-event guard
+  tripped and refused events, Hearth's eco write to the Office raised, and the room's state said it had been applied.
+  - Failed writes: every write Hearth makes that then records it as done now records it only after the call went through
+    (preset, preset number, set_temperature, set_hvac_mode, the schedule's `applied_key`, arrival and hold start and
+    put-back, a hold coming back from a window, the skip's start and end, the setback's decision and restore, the profile
+    night temperature, the Scheduler switch-off at take-over and switch-on at hand-back, the boost restore). A write-log entry
+    for a call that failed is taken back (`WriteLog.discard`), so a later change by somebody else is not read as Hearth's.
+    One re-evaluation is armed `write_retry_s` (30 s, Tier 3) after a failure, never more than one per room, doubling while
+    it keeps failing up to `poll_interval_min`, cancelled on unload. The log says the first failure, then at most once per
+    `write_failure_log_min` (15), then the recovery. `diagnostics` gains `writes_owed`. Pure logic in `core/retry.py`.
+  - Entities: `entity.PublishOnChange` (one mixin) compares what Home Assistant would write (sorted-key JSON, so `1`, `1.0`
+    and `True` differ) and skips the write when it is the same. The house-level binary sensor, time-to-comfort-max sensor
+    and the two global switches use it as the room entities do; they used to write on every update of every room. A room
+    evaluation that changes nothing now writes no Hearth entity (measured 2 `state_reported` before, 0 after).
+  - No self-sustaining evaluation was found (see D83); no coalescing was built.
+  - Tests: `tests/test_failed_writes.py` (16), `tests/test_quiet_entities.py` (12), `tests/core/test_retry.py` (9) and one
+    in `tests/core/test_override.py`. No existing test was changed.
+  - Verify on the live system: on a quiet evening nothing in the log says a write failed; if Home Assistant ever logs the
+    event-queue guard again, Hearth's log shows one "failed, will try again" line per failing write and one "went through"
+    line after, and `hearth` diagnostics show `writes_owed` clearing.
 - **0.8.0**: arrival preheat, holds, room profiles, time-to-comfort sensors and the schedule source option (D69 to D75, D78 to D80).
   - Time-to-comfort sensors (D69): `sensor.hearth_<room>_time_to_comfort` per room and `sensor.hearth_time_to_comfort_max`
     for the house. Calculation in `core.preheat.time_to_comfort`; kept up to date while the house is paused.

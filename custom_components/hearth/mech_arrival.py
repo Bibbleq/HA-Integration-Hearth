@@ -54,6 +54,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # How long after a start that turned the thermostat on a still-"off" reading is the write landing, not the room being off
 _HVAC_SETTLE_S = 120
+# How long a start that turned the thermostat on and then failed to set the preset is remembered for the next try (D82)
+_PENDING_RESTORE_MIN = 15
 
 
 class ArrivalMixin(HoldMixin):
@@ -69,6 +71,7 @@ class ArrivalMixin(HoldMixin):
         self.arrival_skipped = False  # an expected arrival that left this room alone because its thermostat is off (owner ruling 2026-12-07)
         self._driver_timer = None
         self._driver_timer_at = None
+        self._reapply_owed = False  # a put-back of the driven preset that failed (D82)
         self._init_hold()
 
     # ------------------------------------------------------------- state
@@ -229,7 +232,8 @@ class ArrivalMixin(HoldMixin):
         self._track_missed_block(now)
         await self._evaluate_hold(now)
         await self._evaluate_arrival(now)
-        self._reapply_driven = False  # asked for once: a room that could not take it is left to the VTherm's own restore
+        self._reapply_driven = self._reapply_owed  # asked for once: a room that could not take it is left to the VTherm's own restore (a write that failed is still owed, D82)
+        self._reapply_owed = False
         self._arm_driver_timer(now)
 
     async def _evaluate_arrival(self, now: datetime) -> None:
@@ -343,7 +347,14 @@ class ArrivalMixin(HoldMixin):
             self.arr["done_for"] = arrival.set_at.isoformat()
         restored = False
         if put_back:
-            restored = await self._restore_driven(now, latch["restore"], latch["preset"], "arrival")
+            restored, owed = await self._restore_driven(now, latch["restore"], latch["preset"], "arrival")
+            if owed:
+                # D82: the put-back did not go through. The latch stays, marked as ending, so the next evaluation tries again
+                # (as when the VTherm is away); nothing is announced until the room is back.
+                latch.setdefault("ending", reason)
+                self.arr["latch"] = latch
+                self._schedule_save()
+                return
         self.sched.pop("applied_key", None)  # the schedule applies whatever block is current, at once
         self.sched["preheat_changed_at"] = now.isoformat()
         self._mark_settle("preheat", now)
@@ -401,46 +412,74 @@ class ArrivalMixin(HoldMixin):
     # ------------------------------------------------------------- shared writes
 
     def _capture_restore(self, now: datetime) -> dict[str, Any]:
+        pending = self.arr.get("pending_restore")
+        if pending is not None:
+            # A start that turned the thermostat on and then failed to set the preset: what it found is still what to put
+            # back. Only while that attempt is recent; after that something else has taken the room (D82).
+            at = _dt(pending.get("at"))
+            if at is not None and now - at <= timedelta(minutes=_PENDING_RESTORE_MIN):
+                return dict(pending)
+            self.arr.pop("pending_restore", None)
         snap = self.snapshot
         if snap.preset is None:
             _LOGGER.debug("%s: the thermostat reports no preset: nothing to put back when this ends (target %s)", self.room_name, snap.target_temp)
         return {"preset": snap.preset, "hvac_mode": snap.hvac_mode, "target": snap.target_temp, "at": now.isoformat(), "hvac_set": False}
 
     async def _start_driven_preset(self, now: datetime, preset: str, reason: str, restore: dict[str, Any]) -> bool:
-        """Turn the thermostat on if it was off, then set the preset (the 2026-10-11 incident: a preset on an off VTherm does nothing)."""
+        """Turn the thermostat on if it was off, then set the preset (the 2026-10-11 incident: a preset on an off VTherm does nothing).
+
+        False means the room is not started and the start is still owed (D82). If the thermostat was turned on and the
+        preset then failed, that the thermostat was Hearth's to turn off again is remembered (`pending_restore`) for the
+        next try, which finds it already on and would otherwise record it as found that way.
+        """
         if self.snapshot.hvac_mode == HVACMode.OFF:
-            self.write_log.record(self.vtherm.entity_id, "hvac_heat", now, f"{reason}_hvac")
-            try:
-                await self.vtherm.set_hvac_mode(HVACMode.HEAT)
-            except Exception as err:  # noqa: BLE001 - a failed service call must never take the controller down
-                _LOGGER.warning("%s: turning the thermostat on failed: %s", self.room_name, err)
+            if not await self.async_set_hvac_mode(HVACMode.HEAT, now, f"{reason}_hvac"):
                 return False
             restore["hvac_set"] = True
         if self.snapshot.preset != preset:
-            return await self.async_set_preset(preset, now, reason)
+            if await self.async_set_preset(preset, now, reason):
+                self.arr.pop("pending_restore", None)
+                return True
+            if restore.get("hvac_set"):
+                self.arr["pending_restore"] = dict(restore)
+            return False
+        self.arr.pop("pending_restore", None)
         return True
 
-    async def _restore_driven(self, now: datetime, restore: dict[str, Any], wrote: str, reason: str) -> bool:
-        """Put the room back as the arrival or hold found it, but only if it is still as Hearth left it (as setback does)."""
+    async def _restore_driven(self, now: datetime, restore: dict[str, Any], wrote: str, reason: str) -> tuple[bool, bool]:
+        """Put the room back as the arrival or hold found it, but only if it is still as Hearth left it (as setback does).
+
+        Returns (wrote something, something is still owed). Each step is marked in `restore` when it has gone through, so a
+        try after a failure does the steps that are left and not the ones that are done (D82).
+        """
         snap = self.snapshot
         found = restore.get("preset")
         done = False
-        if found and found != wrote and snap.preset == wrote:
-            done = await self.async_set_preset(found, now, f"{reason}_restore")
-            target = restore.get("target")
-            if done and found == PRESET_NONE and target is not None:
-                # A manual temperature has no preset to bring its target back: say it as well
-                done = await self.async_set_target(float(target), now, f"{reason}_restore") or done
-        elif found and found != wrote:
-            self._diagnostic(reason, f"Left the room as it is ({snap.preset}): not as Hearth set it ({wrote})")
-        if restore.get("hvac_set") and restore.get("hvac_mode") == HVACMode.OFF and snap.hvac_mode == HVACMode.HEAT:
-            self.write_log.record(self.vtherm.entity_id, "hvac_off", now, f"{reason}_hvac_restore")
-            try:
-                await self.vtherm.set_hvac_mode(HVACMode.OFF)
+        owed = False
+        if found and found != wrote and not restore.get("preset_back"):
+            if snap.preset == wrote:
+                if await self.async_set_preset(found, now, f"{reason}_restore"):
+                    restore["preset_back"] = True
+                    done = True
+                else:
+                    owed = True
+            else:
+                self._diagnostic(reason, f"Left the room as it is ({snap.preset}): not as Hearth set it ({wrote})")
+        target = restore.get("target")
+        if restore.get("preset_back") and found == PRESET_NONE and target is not None and not restore.get("target_back"):
+            # A manual temperature has no preset to bring its target back: say it as well
+            if await self.async_set_target(float(target), now, f"{reason}_restore"):
+                restore["target_back"] = True
                 done = True
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("%s: turning the thermostat back off failed: %s", self.room_name, err)
-        return done
+            else:
+                owed = True
+        if restore.get("hvac_set") and restore.get("hvac_mode") == HVACMode.OFF and snap.hvac_mode == HVACMode.HEAT:
+            if await self.async_set_hvac_mode(HVACMode.OFF, now, f"{reason}_hvac_restore"):
+                restore["hvac_set"] = False
+                done = True
+            else:
+                owed = True
+        return done, owed
 
     def _fire_driver_event(self, reason: str, source: str, restored: bool) -> None:
         """`hearth_arrival_expired`: the room has gone back (or left it as found), so Home Assistant can re-run its away rules."""

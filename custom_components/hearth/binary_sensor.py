@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
-from .entity import HearthEntity
+from .entity import HearthEntity, PublishOnChange
 from .room import HearthRoom
 
 
@@ -57,7 +57,7 @@ class DormantBinarySensor(HearthEntity, BinarySensorEntity):
         }
 
 
-class ArrivalExpectedBinarySensor(BinarySensorEntity):
+class ArrivalExpectedBinarySensor(PublishOnChange, BinarySensorEntity):
     """binary_sensor.hearth_arrival_expected (D73): on while somebody is expected, with what each room is doing about it."""
 
     _attr_has_entity_name = True
@@ -81,7 +81,7 @@ class ArrivalExpectedBinarySensor(BinarySensorEntity):
 
     @callback
     def _on_update(self, *_args: Any) -> None:
-        self.async_write_ha_state()
+        self._publish_if_changed()  # every room's update comes here; it writes only if what it shows has changed (D83)
 
     @property
     def is_on(self) -> bool:

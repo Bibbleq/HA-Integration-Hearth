@@ -18,7 +18,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
 from .core.preheat import rate_basis, slowest_room
-from .entity import HearthEntity
+from .entity import HearthEntity, PublishOnChange
 from .room import HearthRoom
 
 
@@ -441,7 +441,7 @@ class TimeToComfortSensor(HearthEntity, SensorEntity):
         }
 
 
-class TimeToComfortMaxSensor(SensorEntity):
+class TimeToComfortMaxSensor(PublishOnChange, SensorEntity):
     """sensor.hearth_time_to_comfort_max (D69): the largest time to comfort over the rooms Hearth drives, naming the room.
 
     Observing rooms are left out (Hearth is not heating them). One per house: the entry that owns the global switches
@@ -472,7 +472,7 @@ class TimeToComfortMaxSensor(SensorEntity):
 
     @callback
     def _on_update(self, *_args: Any) -> None:
-        self.async_write_ha_state()
+        self._publish_if_changed()  # every room's update comes here; it writes only if what it shows has changed (D83)
 
     def _slowest(self) -> tuple[str, float] | None:
         values: dict[str, float | None] = {}
