@@ -293,11 +293,14 @@ class SchedulerSourceMixin:
             state = self.hass.states.get(entity_id)
             if state is None or state.state != STATE_ON:
                 continue
+            key, what = f"switch.turn_off:{entity_id}", f"switch.turn_off on {entity_id}"
             try:
                 await async_call_service(self.hass, "switch", "turn_off", {"entity_id": entity_id})
             except Exception as err:  # noqa: BLE001 - a failed Scheduler call must never take the controller down
                 ok = False
-                _LOGGER.warning("%s: switch.turn_off on %s failed: %s", self.room_name, entity_id, err)
+                self.note_write_failed(key, what, err)
+            else:
+                self.note_write_ok(key, what)
         return ok
 
     def _managed_in_order(self) -> list[str]:
@@ -488,11 +491,14 @@ class SchedulerSourceMixin:
         for entity_id in self.known_source_ids if ids is None else ids:
             if self.hass.states.get(entity_id) is None:
                 continue
+            key, what = f"switch.{service}:{entity_id}", f"switch.{service} on {entity_id}"
             try:
                 await async_call_service(self.hass, "switch", service, {"entity_id": entity_id})
             except Exception as err:  # noqa: BLE001 - a failed Scheduler call must never take the controller down
                 ok = False
-                _LOGGER.warning("%s: switch.%s on %s failed: %s", self.room_name, service, entity_id, err)
+                self.note_write_failed(key, what, err)
+            else:
+                self.note_write_ok(key, what)
         return ok
 
     def _found_on(self, ids: list[str]) -> list[str]:
@@ -521,7 +527,15 @@ class SchedulerSourceMixin:
         found_on = self._found_on(ids)  # before the switch-off changes what is on
         came_on = [e for e in ids if (state := self.hass.states.get(e)) is not None and state.state == STATE_ON]
         if not await self._call_sources("turn_off", ids):
-            return  # retried on the next evaluation
+            # D82: not taken over; retried on the next evaluation (a short retry is already armed). Any schedule that did go
+            # off in this attempt was on, and the next one will not find it so: remember it, so it is not lost on the way back
+            turned_off = [e for e in came_on if (st := self.hass.states.get(e)) is None or st.state != STATE_ON]
+            if turned_off:
+                self.sched.pop("applied_key", None)
+                self._reapply_driven = True
+            if found_on := [e for e in found_on if e in turned_off]:
+                self.profile_remember_found_on([*self.profile_found_on(), *found_on])
+            return
         self.profile_note_handed([])
         only = set(profile_only_ids(self._stored_scheduler_ids, self.profiles))
         self._took_over = True
@@ -554,17 +568,28 @@ class SchedulerSourceMixin:
 
     async def _hand_back(self, reason: str) -> None:
         self._cancel_enabled_timer()
-        self._took_over = False
-        self._took_over_at = None
+        took_over_at = self._took_over_at
+        managed = set(self._managed_ids)
         # What Hearth switched off, not what the options say now: a room moved to `explicit`, or one whose Scheduler
         # entities were changed, is reloaded with the new options already saved when it hands back.
         taken = list(self._taken_ids)
         # Owner ruling 2026-12-07: the room is handed back to whatever it was running. With a profile selected that is the
         # profile's schedules (the room's own stay off); with Normal it is `taken`, as always.
         back = handback_ids(taken, self._managed_in_order(), self.active_profile)
+        # The ownership goes first: a schedule switched back on is not then read as one that came on under Hearth (D48)
+        self._took_over = False
+        self._took_over_at = None
         self._taken_ids = []
         self._managed_ids = set()
-        await self._call_sources("turn_on", back)
+        if not await self._call_sources("turn_on", back):
+            # D82: not handed back. The room still holds what it took, so the next evaluation that finds it should not own
+            # the room hands back again. (On an unload there is no next evaluation: the failure is logged and the schedules
+            # are left off, for the person to switch on.)
+            self._took_over = True
+            self._took_over_at = took_over_at
+            self._taken_ids = taken
+            self._managed_ids = managed
+            return
         self.profile_remember_found_on([])
         self.profile_note_handed([e for e in back if e not in taken])
         self._set_issue(ISSUE_SOURCE_ENABLED, None)

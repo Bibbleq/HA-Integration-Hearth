@@ -134,6 +134,7 @@ class SkipMixin:
             self._mark_skip_decided(today, SkipDecision(False, "missed"), now)
             return
         in_scope = self.skip_enabled() and not self.dormant and not self.standdown_active and not self.driving
+        before = dict(skip)  # D82: a skip whose eco write fails never started, so the decision is taken back
         decision = self._skip_decision_for(today, now, in_scope=in_scope, indoor=self.snapshot.current_temp)
         if decision.reason == "forecast_stale":
             # Fail toward heating normally, but keep trying for the late window in case a fetch lands.
@@ -159,8 +160,10 @@ class SkipMixin:
                 "ended_at": None,
             }
         )
-        if previous != PRESET_ECO:
-            await self.async_set_preset(PRESET_ECO, now, "skip")
+        if previous != PRESET_ECO and not await self.async_set_preset(PRESET_ECO, now, "skip"):
+            skip.clear()
+            skip.update(before)  # not decided today: the next evaluation (inside the late window) decides again and writes eco
+            return
         self._diagnostic("skip_start", f"Skipping morning heat: forecast high {decision.forecast_high} >= {decision.threshold}")
 
     def _mark_skip_decided(self, today: date, decision: SkipDecision, now: datetime) -> None:
@@ -182,6 +185,9 @@ class SkipMixin:
 
     async def _supervise_skip(self, now: datetime, today: date) -> None:
         skip = self.skip
+        if (ending := skip.get("ending")) is not None:
+            await self._end_skip(now, ending["reason"], restore=bool(ending["restore"]))  # D82: an end whose write failed, again
+            return
         if not self.skip_enabled():
             await self._end_skip(now, "disabled", restore=True)
             return
@@ -216,7 +222,13 @@ class SkipMixin:
         previous = skip.get("previous_preset")
         target = self.restore_preset_for_skip(previous)
         if restore and self.snapshot.preset == PRESET_ECO and target and target != PRESET_ECO:
-            await self.async_set_preset(target, now, f"skip_{reason}")
+            if not await self.async_set_preset(target, now, f"skip_{reason}"):
+                # D82: the skip is not over until the room is back. It stays active, remembering how it was to end, and the
+                # schedule (which stands aside for an active skip) has not been told it applied anything.
+                skip["ending"] = {"reason": reason, "restore": restore}
+                self.sched.pop("applied_key", None)
+                return
+        skip.pop("ending", None)
         skip.update(
             {
                 "status": SKIP_ABORTED if reason in ABORT_REASONS else SKIP_IDLE,

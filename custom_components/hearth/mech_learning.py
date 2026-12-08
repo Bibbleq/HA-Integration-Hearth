@@ -671,7 +671,10 @@ class LearningMixin:
             if await self.async_write_preset_temp(PRESET_BOOST, value, lo, hi, now, "boost"):
                 restore, temperature = previous, value
             else:
-                self._diagnostic("boost", "No boost preset number on this VTherm: boosting at its usual boost temperature")
+                if self._write_failure_transient:
+                    self._diagnostic("boost", "The boost temperature could not be written: boosting at its usual boost temperature")
+                else:
+                    self._diagnostic("boost", "No boost preset number on this VTherm: boosting at its usual boost temperature")
                 temperature = None
         self._pending_boost = {"at": now, "source": source, "temperature": temperature, "restore": restore}
         try:
@@ -685,7 +688,7 @@ class LearningMixin:
         except Exception:
             self._pending_boost = None
             if restore is not None:
-                await self._write_boost_temp(restore, now, "boost_restore")
+                await self._write_boost_temp(restore, now, "boost_restore", keep_owed=True)
             raise
         self._diagnostic(
             "boost",
@@ -709,11 +712,15 @@ class LearningMixin:
             return
         self.learning.pop("active_boost", None)
         if active.get("restore") is not None:
-            self.hass.async_create_task(self._write_boost_temp(float(active["restore"]), now, "boost_restore"))
+            self.hass.async_create_task(self._write_boost_temp(float(active["restore"]), now, "boost_restore", keep_owed=True))
 
-    async def _write_boost_temp(self, value: float, now: datetime, reason: str) -> None:
+    async def _write_boost_temp(self, value: float, now: datetime, reason: str, *, keep_owed: bool = False) -> None:
+        """Write the boost preset number. With `keep_owed`, a write that fails in the call is remembered as an active boost that is
+        already due, so the restore is made again by the next evaluation instead of being lost (D82)."""
         lo, hi = float(self.const("boost_min_c")), float(self.const("boost_max_c"))
-        await self.async_write_preset_temp(PRESET_BOOST, min(max(value, lo), hi), lo, hi, now, reason)
+        if not await self.async_write_preset_temp(PRESET_BOOST, min(max(value, lo), hi), lo, hi, now, reason) and keep_owed:
+            if self._write_failure_transient:
+                self.learning["active_boost"] = {"restore": value, "until": None}
 
     def boost_suggestions(self, now: datetime) -> list[dict[str, Any]]:
         events = [BoostEvent.from_dict(e) for e in self.learning.get("boost_events", [])]

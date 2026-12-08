@@ -79,32 +79,38 @@ class SetbackMixin:
         if decision.reason == "forecast_stale":
             sb["pending_reason"] = "forecast_stale"  # retry within the late window
             return
-        sb.update(
-            {
-                "decided_date": today.isoformat(),
-                "decided_at": now.isoformat(),
-                "reason": decision.reason,
-                "coldest": decision.coldest,
-                "pending_reason": None,
-            }
-        )
+        decided = {
+            "decided_date": today.isoformat(),
+            "decided_at": now.isoformat(),
+            "reason": decision.reason,
+            "coldest": decision.coldest,
+            "pending_reason": None,
+        }
         if not decision.reduce:
+            sb.update(decided)
             return
         lo = min(float(eco_base), self.eco_ceiling())
-        ok = await self.async_write_preset_temp(PRESET_ECO, decision.eco_target, lo, self.eco_ceiling(), now, "setback")
-        if ok:
-            sb.update(
-                {
-                    "active": True,
-                    "night_of": today.isoformat(),
-                    "eco_base": eco_base,
-                    "eco_target": decision.eco_target,
-                    "applied_at": now.isoformat(),
-                    "restored_at": None,
-                    "restore_reason": None,
-                }
-            )
-            self._diagnostic("setback_start", f"Cold morning ({decision.coldest} C): eco raised {eco_base} -> {decision.eco_target}")
+        wrote = await self.async_write_preset_temp(PRESET_ECO, decision.eco_target, lo, self.eco_ceiling(), now, "setback")
+        if not wrote and self._write_failure_transient:
+            # D82: not decided until the write has gone through, so the next evaluation inside the late window decides again.
+            # A write that was refused (outside the band, no number) is decided as before: asking again would be refused again.
+            sb["pending_reason"] = "write_failed"
+            return
+        sb.update(decided)
+        if not wrote:
+            return
+        sb.update(
+            {
+                "active": True,
+                "night_of": today.isoformat(),
+                "eco_base": eco_base,
+                "eco_target": decision.eco_target,
+                "applied_at": now.isoformat(),
+                "restored_at": None,
+                "restore_reason": None,
+            }
+        )
+        self._diagnostic("setback_start", f"Cold morning ({decision.coldest} C): eco raised {eco_base} -> {decision.eco_target}")
 
     async def _supervise_setback(self, now: datetime) -> None:
         sb = self.setback
@@ -116,7 +122,7 @@ class SetbackMixin:
             await self._restore_setback(now, "disabled")
 
     async def _restore_setback(self, now: datetime, reason: str) -> bool:
-        """End the setback. True when it wrote the eco number back (False: someone changed eco since, or the write failed)."""
+        """End the setback. True when it wrote the eco number back (False: someone changed eco since, or the write was refused; a write that failed leaves the setback active to try again)."""
         sb = self.setback
         wrote = False
         current = self.vtherm.preset_temp(PRESET_ECO)
@@ -127,6 +133,8 @@ class SetbackMixin:
             wrote = await self.async_write_preset_temp(
                 PRESET_ECO, float(eco_base), lo, max(lo, float(eco_target)), now, f"setback_restore_{reason}"
             )
+            if not wrote and self._write_failure_transient:
+                return False  # D82: the setback is not over while eco is still raised; the next evaluation restores it again
         else:
             reason = f"{reason}_left_as_is"  # someone changed eco since; leave theirs
         sb.update({"active": False, "restored_at": now.isoformat(), "restore_reason": reason})

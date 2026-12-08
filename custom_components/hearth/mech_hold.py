@@ -32,6 +32,7 @@ class HoldMixin:
 
     missed_block: MissedBlock | None
     _reapply_driven: bool
+    _reapply_owed: bool
 
     def _init_hold(self) -> None:
         self.missed_block = None
@@ -99,8 +100,10 @@ class HoldMixin:
                 self._drop_hold(now, "override")  # somebody (or an automation) changed the room: it is theirs
             elif blocked is not None:
                 hold["suspended"] = True
-            elif hold.pop("suspended", False) and self.snapshot.preset != hold["preset"]:
-                await self.async_set_preset(hold["preset"], now, "hold")  # back from safety or a window: the preset it had to give up
+            elif hold.get("suspended"):
+                # back from safety or a window: the preset it had to give up. Still suspended, and so still owed, if the write fails (D82)
+                if self.snapshot.preset == hold["preset"] or await self.async_set_preset(hold["preset"], now, "hold"):
+                    hold.pop("suspended", None)
             else:
                 await self._reassert_driven_preset(now, hold["preset"], "hold")
             return
@@ -138,11 +141,12 @@ class HoldMixin:
         latch = self.arrival_latch
         if latch is not None:
             restore = latch["restore"]  # the arrival found the room first; that is what to put back
-            self._drop_arrival_latch(now, "superseded")
         if restore is None:
             restore = self._capture_restore(now)
         if not await self._start_driven_preset(now, hold["preset"], "hold", restore):
-            return
+            return  # owed (D82): the arrival's latch, if any, still has the room and the hold starts on a later evaluation
+        if latch is not None:
+            self._drop_arrival_latch(now, "superseded")
         self.standdown.clear()  # an explicit instruction: an earlier stand-down does not outrank it
         if self.skip_active:
             # An explicit instruction outranks the forecast skip. Left running, the schedule would stand aside for it when the hold
@@ -168,7 +172,8 @@ class HoldMixin:
         under = self._underlying_dormancy()
         if (under is not None and under != DORMANT_WINDOW) or (self.dormant and self.dormant_reason not in (DORMANT_PAUSED, DORMANT_WINDOW)):
             return  # unavailable, off, safety...: nothing to write to, and the VTherm's own restore (D55) asks again when it is back
-        await self.async_set_preset(preset, now, reason)
+        if not await self.async_set_preset(preset, now, reason):
+            self._reapply_owed = True  # D82: asked for again on the next evaluation, not given up after one try
 
     # ------------------------------------------------------------- ending
 
@@ -201,7 +206,13 @@ class HoldMixin:
         wrote = hold["preset"] if hold.get("started_at") else hold.get("carried_preset")
         put_back = paused and hold.get("restore") is not None and wrote is not None
         if put_back and self._driver_blocked(paused=True, starting=False, window_wins=True) is None and not self.observing and self.global_active:
-            restored = await self._restore_driven(now, hold["restore"], wrote, "hold")
+            restored, owed = await self._restore_driven(now, hold["restore"], wrote, "hold")
+            if owed:
+                # D82: the put-back did not go through. The hold stays, marked as ending, and goes again on the next evaluation.
+                hold["ending"] = why
+                self.mechanisms["hold"] = hold
+                self._schedule_save()
+                return
         self.sched.pop("applied_key", None)
         self._mark_settle("preheat", now)
         self._diagnostic("hold", f"Hold ended: {why}")

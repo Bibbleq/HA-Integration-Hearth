@@ -237,3 +237,19 @@ def test_ledger_amend_last_keeps_bucket_stats_exact():
     ledger.amend_last(None, HL)
     assert len(ledger.entries) == 1 and ledger.buckets[BUCKET_PREHEAT].events == 0 and ledger.buckets[BUCKET_PREHEAT].weight == 0.0
     assert Ledger().amend_last(None, HL) is None
+
+
+# ---------------------------------------------------------------- a write that did not happen is taken back (D82)
+
+
+def test_discard_takes_back_that_record_and_no_other() -> None:
+    now = datetime(2026, 12, 7, 6, 30, tzinfo=UTC)
+    log = WriteLog()
+    first = log.record("climate.a", "comfort", now, "schedule")
+    second = log.record("climate.a", "comfort", now, "schedule")  # the same write again (a later attempt)
+    assert log.discard(second) is True
+    assert log.records == [first]
+    assert log.made_by_us("climate.a", "comfort", now, timedelta(minutes=3))
+    assert log.discard(first) is True
+    assert not log.made_by_us("climate.a", "comfort", now, timedelta(minutes=3))
+    assert log.discard(first) is False  # already gone
