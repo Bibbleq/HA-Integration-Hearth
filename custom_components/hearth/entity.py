@@ -63,8 +63,15 @@ class PublishOnChange:
 
     @callback
     def async_write_ha_state(self) -> None:
-        self._last_published = publication(self)
-        super().async_write_ha_state()  # type: ignore[misc]
+        current = publication(self)
+        try:
+            super().async_write_ha_state()  # type: ignore[misc]
+        except Exception:
+            # D84: a refused write (Home Assistant's event-loop guard in a startup flood) is not published. Forget what
+            # was last written so the next update writes again instead of matching a value that never went out.
+            self._last_published = None
+            raise
+        self._last_published = current
 
 
 class HearthEntity(PublishOnChange, Entity):

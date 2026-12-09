@@ -27,7 +27,8 @@ def set_vtherm(hass: HomeAssistant, state: str = "heat", **kwargs) -> None:
 async def test_manual_preset_change_stands_down_and_records(hass: HomeAssistant, hass_storage, services, freezer) -> None:
     today = dt_util.start_of_local_day()
     await tick(hass, freezer, local(today, 15, 0))
-    seed_store(hass_storage, t_rm=7.5, settings=LEARN, extra={"last_written": {"comfort": 21.0}})
+    # T_rm 7.0 keeps slope 0.3 off the 21.25 rounding boundary, which today's blend (D88) can tip
+    seed_store(hass_storage, t_rm=7.0, settings=LEARN, extra={"last_written": {"comfort": 21.0}})
     set_vtherm(hass, preset="comfort", current=19.0, target=21.0)
     set_numbers(hass, comfort=21.0)
     room = await setup_room(hass, make_entry(options={"weather_entity_id": WEATHER}))
@@ -45,7 +46,7 @@ async def test_manual_preset_change_stands_down_and_records(hass: HomeAssistant,
     entry = room.ledger.entries[0]
     assert entry.direction == 1 and entry.magnitude == 1.0 and entry.kind == "preset"
     assert entry.bucket == "baseline_error"
-    assert entry.t_rm == 7.5
+    assert entry.t_rm == 7.0
     # Adaptive is held while standing down even if the target moves
     await room.async_set_setting("adaptive_slope", 0.3)
     assert services["set_value"] == []

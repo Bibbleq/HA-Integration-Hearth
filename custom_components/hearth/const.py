@@ -65,6 +65,10 @@ CONF_SCHEDULE_SOURCE: Final = "schedule_source"  # D75: which schedule tool the 
 CONF_ARRIVAL_HOLD_MIN: Final = "arrival_hold_min"  # D71: minutes a started room stays warm past the latest ETA when nobody arrives
 CONF_ARRIVAL_TURN_ON: Final = "arrival_turn_on"  # D70 (owner ruling 2026-12-07): an arrival or a hold may turn an off thermostat on
 CONF_ARRIVAL_WINDOW_ENDS: Final = "arrival_window_ends"  # D71 (owner ruling 2026-12-07): an open window ends the room's arrival warm-up
+# D85: per-room values for Tier 3 constants. Blank = the house value (`hearth: advanced:`, then DEFAULTS).
+CONF_MAX_PREHEAT: Final = "max_preheat_min"
+CONF_RATE_MAX: Final = "rate_max"
+ROOM_CONST_OPTIONS: Final = (CONF_MAX_PREHEAT, CONF_RATE_MAX)
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"
@@ -143,6 +147,9 @@ DEFAULTS: Final[dict[str, object]] = {
     # 4.1 adaptive comfort
     "alpha": 0.8,  # EN 16798 running-mean weight
     "t_ref": 10.0,  # C: running mean at which no offset applies
+    "trm_today_weight": 0.4,  # D88: the most today's partial outdoor mean counts towards the comfort offset (0 = off)
+    "trm_today_full_samples": 48,  # D88: samples today (15-min) for the full weight, i.e. 12 hours
+    "trm_today_refresh_min": 120,  # D88: the blended value is recomputed this often, so the comfort target does not chase every sample
     "quantise_step": 0.5,  # C: Tado over HomeKit setpoint step
     "seed_hold_hours": 48,  # hours after seeding during which the offset is held at zero
     "seed_history_days": 7,  # days of recorder history used to seed T_rm
@@ -190,6 +197,20 @@ DEFAULTS: Final[dict[str, object]] = {
     "override_storm_window_min": 180,  # a second override within this window is ignored
     "override_coalesce_s": 15,  # seconds within which a person's stepped target changes are one override (D67)
     "preheat_shortfall_window_min": 60,
+    # D87 late arrivals and D89 performance figures
+    "arrival_observe_window_min": 10,  # a warm-by block that started longer ago than this (Home Assistant was down) is not judged
+    "self_shortfall_min_c": 0.3,  # C short of target at warm-by that counts as late
+    "self_shortfall_weight": 0.5,  # weight of a late arrival Hearth saw itself, against 1.0 for a person's override
+    "overshoot_window_min": 90,  # minutes after reaching target in which the peak counts as overshoot
+    "tally_max_gap_min": 15,  # the longest gap between evaluations credited to heating time and degree-hours
+    "tally_min_coverage_min": 1080,  # minutes of the day with an outdoor reading for a heating-per-degree-day figure
+    "tally_min_degree_days": 0.5,  # a milder day gives no heating-per-degree-day figure (it would divide by almost nothing)
+    "cooling_settle_min": 30,  # minutes after heating stops before the room counts as cooling (the radiator is still warm)
+    "cooling_gain_tolerance_c": 0.2,  # C the room may rise above its lowest without heating before the stretch ends
+    "cooling_min_hours": 1.0,  # the shortest cooling stretch the heat loss rate is fitted from
+    "cooling_min_delta_c": 5.0,  # C indoor-outdoor difference a stretch must start with
+    "cooling_min_drop_c": 0.3,  # C the room must fall over the stretch
+    "heat_loss_median_of": 10,  # the heat loss rate is the median of this many recent stretches
     "learning_half_life_days": 21,
     "learning_min_events": 3,
     "learning_target_bound": 1.0,  # C
