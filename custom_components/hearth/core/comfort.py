@@ -50,6 +50,21 @@ def update_running_mean(t_rm_prev: float, t_mean_yesterday: float, alpha: float 
     return (1.0 - alpha) * t_mean_yesterday + alpha * t_rm_prev
 
 
+def effective_running_mean(
+    t_rm: float | None, today_mean: float | None, today_samples: int, weight: float, full_samples: int
+) -> float | None:
+    """D88: the running mean with today's partial outdoor mean blended in, for the comfort offset only.
+
+    T_rm only moves when a finished day is folded in, so a sudden cold snap reached the comfort target a day late
+    (1-4 Dec 2026: the mild 1 Dec lifted T_rm during the two coldest days). Today's samples so far pull it towards
+    today by up to `weight`, reached once the day has `full_samples` samples; 0 turns the blend off.
+    """
+    if t_rm is None or today_mean is None or today_samples <= 0 or weight <= 0 or full_samples <= 0:
+        return t_rm
+    w = min(1.0, max(0.0, weight)) * min(1.0, today_samples / full_samples)
+    return (1.0 - w) * t_rm + w * today_mean
+
+
 def seed_running_mean(daily_means: list[float], alpha: float = 0.8, fallback: float | None = None) -> float | None:
     """Seed T_rm from a list of historical daily means, oldest first.
 

@@ -162,13 +162,14 @@ async def test_restart_is_idempotent(hass: HomeAssistant, hass_storage, services
 
 
 async def test_manual_edit_stands_until_target_changes(hass: HomeAssistant, hass_storage, services) -> None:
-    seed_store(hass_storage, t_rm=7.5, extra={"last_written": {"comfort": 21.0}})
+    # T_rm 7.0, not 7.5: at 7.5 slope 0.3 lands on 21.25, the rounding boundary, and today's blend (D88) tips it
+    seed_store(hass_storage, t_rm=7.0, extra={"last_written": {"comfort": 21.0}})
     set_vtherm(hass)
     set_numbers(hass, comfort=19.5)  # someone turned it down by hand
     room = await setup_room(hass, make_entry())
     assert services["set_value"] == []
     # The target moves -> Hearth writes again
-    await room.async_set_setting("adaptive_slope", 0.3)  # offset +1.2 -> 21.7 -> 21.5
+    await room.async_set_setting("adaptive_slope", 0.3)  # offset +0.9 -> 21.4 -> 21.5
     assert services["set_value"][-1].data["value"] == 21.5
 
 
