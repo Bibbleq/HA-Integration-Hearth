@@ -95,6 +95,12 @@ open window; on, a window opening ends the room's warm-up and puts the room back
 (`arrival_hold_min`, default 60 minutes) is the third arrival option. See
 [Expecting somebody home](#expecting-somebody-home).
 
+**Preheat limits** (per room, blank by default, D85). *Longest preheat* (`max_preheat_min`) is the earliest a warm-up may
+start before its block; *Fastest warming rate* (`rate_max`) is the fastest rate Hearth will believe from the room's own
+warm-ups. Blank uses the house value: `hearth: advanced:` if set, else 120 minutes and 3.0 C/h. A room that falls a long
+way on a cold night needs a longer preheat (the next-block sensor says `(capped)` when the limit held a start back); a
+small room with a big radiator whose warm-ups really run at 5 C/h needs a higher rate, or Hearth starts it too early.
+
 **Tier 3, constants**: everything else lives in one `DEFAULTS` dict in `const.py`. Any key can be
 overridden from `configuration.yaml`:
 
@@ -106,7 +112,8 @@ hearth:
     standdown_timeout_min: 180
     max_forecast_age_hours: 3
     safety_factor: 1.15
-    max_preheat_min: 120
+    max_preheat_min: 120       # the house value; a room's own Longest preheat setting wins (D85)
+    trm_today_weight: 0.4      # how much today's outdoor so far counts towards the comfort offset; 0 = off (D88)
     learn_from_automations: false   # true: learn from automation-made changes too
     source_reenable_grace_s: 15     # a preset change this soon after a Scheduler source comes on is the Scheduler's
 ```
@@ -119,7 +126,7 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 
 | Entity | Meaning |
 |---|---|
-| `sensor.hearth_<room>_running_mean_outdoor` | T_rm in C, with today's partial mean, sample count and recent daily means |
+| `sensor.hearth_<room>_running_mean_outdoor` | T_rm in C, with today's partial mean, sample count and recent daily means. `t_rm_effective` is what the comfort offset uses: T_rm with today's outdoor so far blended in by up to `trm_today_weight` (0.4), refreshed every two hours (D88) |
 | `sensor.hearth_<room>_comfort_target` | Computed comfort target (pre-quantise) with the applied offset, quantised value and last write |
 | `sensor.hearth_<room>_skip_status` | idle / preview / active / aborted, with reason, threshold and forecast basis |
 | `sensor.hearth_<room>_skip_preview` | Today until the decision time, then tomorrow: likely / unlikely / unknown, with the forecast basis |
@@ -127,9 +134,13 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 | `sensor.hearth_<room>_warming_rate` | C/h at the current outdoor temperature, with model constants and run count |
 | `sensor.hearth_<room>_time_to_comfort` | Minutes the room would take to reach its comfort target from now, at its own learnt warming rate (D69). An uncapped estimate (preheat's `max_preheat_min` does not apply), rounded to whole minutes, 0 at or above target, unknown while the target or the room temperature is. Attributes: `target`, `deficit`, `rate`, `basis` (`fit` / `median` / `default`) and `capped_lead` (what preheat would use). Updates while the house is paused or the room is dormant, because it only reads |
 | `sensor.hearth_time_to_comfort_max` | The largest `time_to_comfort` of the rooms Hearth is driving (observing rooms are left out), with the room's name in the `room` attribute. Unknown when no room has a value. One for the house, on the *Hearth* device. For an outside automation: "how long would the house take", read while nobody is home |
-| `sensor.hearth_<room>_next_block` | Phase 3: "comfort by 06:30, preheat est. 05:52", then "comfort by 06:30, preheating since 05:52" once preheat has started (D62; attribute `preheat_running`). Attributes include `schedule_source` (`scheduler` / `explicit` / `none`), `source_entities`, `source_blocked_reason` and `derived_at` |
+| `sensor.hearth_<room>_next_block` | Phase 3: "comfort by 06:30, preheat est. 05:52", then "comfort by 06:30, preheating since 05:52" once preheat has started (D62; attribute `preheat_running`). "(capped)" after the estimate means the longest preheat set the start, not the room (D86). Attributes explain the plan: `preheat_deficit`, `preheat_rate` and `preheat_rate_basis`, `preheat_safety_factor`, `preheat_lead_min` and `preheat_lead_min_uncapped`, `preheat_capped`, `preheat_max_min`, `preheat_rate_max`, `comfort_target`. Also `schedule_source` (`scheduler` / `explicit` / `none`), `source_entities`, `source_blocked_reason` and `derived_at` |
 | `sensor.hearth_<room>_stand_down` | none / until (local timestamp), with cause and the last external change |
-| `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply |
+| `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply. `preheat_shortfall` also takes a room that was 0.3 C or more short at warm-by with nobody reacting, at half the weight of a person's override, unless the preheat was held at its limit (D87) |
+| `sensor.hearth_<room>_arrival_error` | How far short of target (positive) or over it (negative) the room was when its last warm-by block started, in C (D89). Attributes: `mean_7d`, `late_7d` (blocks 0.3 C or more short), `capped_7d` (late with the preheat held at its limit), `minutes_to_reach_7d` and the last ten blocks. Observing rooms are left out |
+| `sensor.hearth_<room>_overshoot` | How far past target the room went in the 90 minutes after first reaching it in a warm-by block, in C, with `mean_7d` and `max_7d` |
+| `sensor.hearth_<room>_heat_loss_rate` | How fast the room cools with no heating, per degree of indoor-outdoor difference (k in 1/h, the median of its last ten stretches of an hour or more). `c_per_hour_at_20c_difference` gives the same figure as degrees lost per hour with the room 20 C warmer than outside |
+| `sensor.hearth_<room>_heating_per_degree_day` | Yesterday's minutes the thermostat reported heating, per degree-day (base 15.5 C). A share of boiler time, not energy; none on a mild day or a day with patchy outdoor readings. `days` lists the last week |
 | `binary_sensor.hearth_<room>_dormant` | On when Hearth is leaving the room alone, with reason (away / central_frost / window / safety / overpowering / off / unavailable / disabled / paused / no_preset_entities). Observe-only is not a dormant reason; the sensor, the comfort-target sensor and the next-block sensor carry an `observe_only` attribute |
 
 Hearth also fires `hearth_diagnostic` events (seeding, outdoor sensor loss, refused writes, learning imports and
