@@ -97,9 +97,22 @@ open window; on, a window opening ends the room's warm-up and puts the room back
 
 **Preheat limits** (per room, blank by default, D85). *Longest preheat* (`max_preheat_min`) is the earliest a warm-up may
 start before its block; *Fastest warming rate* (`rate_max`) is the fastest rate Hearth will believe from the room's own
-warm-ups. Blank uses the house value: `hearth: advanced:` if set, else 120 minutes and 3.0 C/h. A room that falls a long
+warm-ups. Blank uses the house value (below), else 120 minutes and 3.0 C/h. A room that falls a long
 way on a cold night needs a longer preheat (the next-block sensor says `(capped)` when the limit held a start back); a
 small room with a big radiator whose warm-ups really run at 5 C/h needs a higher rate, or Hearth starts it too early.
+
+**House values** (on the *Hearth* device, D90). Five values every room shares unless it has its own, changed on the fly:
+
+| Entity | Default | Meaning |
+|---|---|---|
+| `number.hearth_longest_preheat` | 120 min | The house *Longest preheat* (a room's own setting wins) |
+| `number.hearth_fastest_warming_rate` | 3.0 C/h | The house *Fastest warming rate* (a room's own setting wins) |
+| `number.hearth_stand_down_length` | 180 min | How long a room is left alone after a change Hearth did not make (or until the next block) |
+| `number.hearth_today_s_outdoor_weight` | 0.4 | How much today's outdoor so far counts towards the comfort offset (D88); 0 is off |
+| `switch.hearth_learn_from_automations` | off | Learn from automations', scripts' and the Scheduler's changes as well as people's |
+
+A value set here wins over the same key under `hearth: advanced:` (the log says so at startup); a key never set here keeps
+following the YAML. Each entity's `source` attribute says which applies.
 
 **Tier 3, constants**: everything else lives in one `DEFAULTS` dict in `const.py`. Any key can be
 overridden from `configuration.yaml`:
@@ -112,7 +125,7 @@ hearth:
     standdown_timeout_min: 180
     max_forecast_age_hours: 3
     safety_factor: 1.15
-    max_preheat_min: 120       # the house value; a room's own Longest preheat setting wins (D85)
+    max_preheat_min: 120       # the house value; number.hearth_longest_preheat and a room's own setting win (D85, D90)
     trm_today_weight: 0.4      # how much today's outdoor so far counts towards the comfort offset; 0 = off (D88)
     learn_from_automations: false   # true: learn from automation-made changes too
     source_reenable_grace_s: 15     # a preset change this soon after a Scheduler source comes on is the Scheduler's
@@ -466,8 +479,9 @@ Phases are meant to soak for a few weeks each. Everything is per room.
    user (`context.user_id`: the dashboard, the app, voice). A change with no user (an automation, a script,
    Scheduler, another integration) still stands Hearth down for the room, so Hearth does not fight it, but it
    is not recorded in the ledger; it appears in the stand-down sensor's `recent_ignored_overrides` with reason
-   `automation`, and `last_origin` on that sensor says `human` or `automation`. Set `learn_from_automations: true`
-   under `hearth: advanced:` to learn from both, as before 0.7.0. Hearth's own writes are never either.
+   `automation`, and `last_origin` on that sensor says `human` or `automation`. Turn on
+   `switch.hearth_learn_from_automations` (or set `learn_from_automations: true` under `hearth: advanced:`) to learn from
+   both, as before 0.7.0. Hearth's own writes are never either.
 
 ### Schedule format
 

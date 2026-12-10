@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberEntityDescription, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature
+from homeassistant.const import UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -24,7 +24,7 @@ from .const import (
     NUMBER_SKIP_THRESHOLD,
     NUMBER_SLOPE,
 )
-from .entity import HearthEntity
+from .entity import HearthEntity, HouseSettingEntity
 from .room import HearthRoom
 
 
@@ -94,9 +94,65 @@ DESCRIPTIONS: tuple[HearthNumberDescription, ...] = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class HouseNumberDescription(NumberEntityDescription):
+    description: str
+
+
+# D90: the house values (HOUSE_NUMBERS) on the Hearth device. Ranges match the room options where there is one (D85).
+HOUSE_DESCRIPTIONS: tuple[HouseNumberDescription, ...] = (
+    HouseNumberDescription(
+        key="max_preheat_min",
+        native_min_value=15,
+        native_max_value=480,
+        native_step=5,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        icon="mdi:timer-sand",
+        mode=NumberMode.BOX,
+        description="The longest a preheat may start before a warm-by block. A warm-up that would need longer starts at "
+        "this limit and is shown as capped. A room with its own Longest preheat uses that instead.",
+    ),
+    HouseNumberDescription(
+        key="rate_max",
+        native_min_value=0.5,
+        native_max_value=15.0,
+        native_step=0.1,
+        native_unit_of_measurement="°C/h",
+        icon="mdi:speedometer",
+        mode=NumberMode.BOX,
+        description="The fastest warming rate preheat believes. A room measured warming faster is planned at this rate, "
+        "so it starts early. A room with its own Fastest warming rate uses that instead.",
+    ),
+    HouseNumberDescription(
+        key="standdown_timeout_min",
+        native_min_value=15,
+        native_max_value=720,
+        native_step=15,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        icon="mdi:hand-back-left",
+        mode=NumberMode.BOX,
+        description="How long Hearth leaves a room alone after a change it did not make, unless the next schedule block "
+        "comes first. A stand-down already running keeps the end it was given.",
+    ),
+    HouseNumberDescription(
+        key="trm_today_weight",
+        native_min_value=0.0,
+        native_max_value=1.0,
+        native_step=0.05,
+        icon="mdi:scale-balance",
+        mode=NumberMode.BOX,
+        description="The most today's outdoor temperature so far counts towards the comfort offset, against the running "
+        "mean (reached after 12 hours of readings). 0 turns it off.",
+    ),
+)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     room: HearthRoom = hass.data[DOMAIN]["rooms"][entry.entry_id]
-    async_add_entities(HearthNumber(room, description) for description in DESCRIPTIONS)
+    entities: list[NumberEntity] = [HearthNumber(room, description) for description in DESCRIPTIONS]
+    if hass.data[DOMAIN]["global"].owner_entry_id == entry.entry_id:
+        entities.extend(HouseNumber(hass, description) for description in HOUSE_DESCRIPTIONS)
+    async_add_entities(entities)
 
 
 class HearthNumber(HearthEntity, NumberEntity):
@@ -116,3 +172,21 @@ class HearthNumber(HearthEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         await self.room.async_set_setting(self._key, float(value))
         self._publish_if_changed()
+
+
+class HouseNumber(HouseSettingEntity, NumberEntity):
+    """A house value (D90), e.g. number.hearth_longest_preheat."""
+
+    entity_description: HouseNumberDescription
+
+    def __init__(self, hass: HomeAssistant, description: HouseNumberDescription) -> None:
+        super().__init__(hass, description.key)
+        self.entity_description = description
+        self._description = description.description
+
+    @property
+    def native_value(self) -> float:
+        return float(self.house_value)
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._async_set(value)
