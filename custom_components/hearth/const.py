@@ -69,6 +69,11 @@ CONF_ARRIVAL_WINDOW_ENDS: Final = "arrival_window_ends"  # D71 (owner ruling 202
 CONF_MAX_PREHEAT: Final = "max_preheat_min"
 CONF_RATE_MAX: Final = "rate_max"
 ROOM_CONST_OPTIONS: Final = (CONF_MAX_PREHEAT, CONF_RATE_MAX)
+# D90: house values shown as entities on the Hearth device. A value set there wins over `hearth: advanced:` and DEFAULTS;
+# a room's own option (ROOM_CONST_OPTIONS) still wins over the house value.
+HOUSE_NUMBERS: Final = ("max_preheat_min", "rate_max", "standdown_timeout_min", "trm_today_weight")
+HOUSE_SWITCHES: Final = ("learn_from_automations",)
+HOUSE_SETTINGS: Final = HOUSE_NUMBERS + HOUSE_SWITCHES
 
 PRESET_COMFORT: Final = "comfort"
 PRESET_BOOST: Final = "boost"

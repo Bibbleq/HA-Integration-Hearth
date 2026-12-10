@@ -593,17 +593,19 @@ class HearthRoom(
         rm = self.running_mean
         cached = self._trm_effective
         refresh = timedelta(minutes=float(self.const("trm_today_refresh_min")))
-        if cached is not None and now - cached[0] < refresh and cached[2] == (rm.t_rm, rm.t_rm_day):
+        weight = float(self.const("trm_today_weight"))
+        key = (rm.t_rm, rm.t_rm_day, weight)  # a new weight set on the Hearth device (D90) applies at once
+        if cached is not None and now - cached[0] < refresh and cached[2] == key:
             return cached[1]
         cur = rm.current
         value = effective_running_mean(
             rm.t_rm,
             cur.mean if cur is not None else None,
             cur.count if cur is not None else 0,
-            float(self.const("trm_today_weight")),
+            weight,
             int(self.const("trm_today_full_samples")),
         )
-        self._trm_effective = (now, value, (rm.t_rm, rm.t_rm_day))
+        self._trm_effective = (now, value, key)
         return value
 
     async def _evaluate_adaptive(self, now: datetime, force_write: bool) -> None:

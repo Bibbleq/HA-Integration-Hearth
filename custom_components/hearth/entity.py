@@ -7,13 +7,14 @@ decides, and the room entities and the house-level ones all use it.
 from __future__ import annotations
 
 import json
+from typing import Any
 
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity import Entity, EntityCategory
 
-from .const import DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
+from .const import DEFAULTS, DOMAIN, SIGNAL_GLOBAL_UPDATE, SIGNAL_ROOM_UPDATE
 from .room import HearthRoom
 
 
@@ -105,3 +106,63 @@ class HearthEntity(PublishOnChange, Entity):
     @callback
     def _on_global_update(self) -> None:
         self._publish_if_changed()
+
+
+class HouseEntity(PublishOnChange, Entity):
+    """An entity on the Hearth house device ("Global controls"): the global switches and the house values (D90)."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, "global")},
+            name="Hearth",
+            manufacturer="Hearth",
+            model="Global controls",
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_GLOBAL_UPDATE, self._on_update))
+
+    @callback
+    def _on_update(self) -> None:
+        self._publish_if_changed()
+
+
+class HouseSettingEntity(HouseEntity):
+    """A house value (D90): the value every room uses unless the room has its own, set here or in `hearth: advanced:`."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _description = "The house value. A room with its own value in its settings uses that instead."
+
+    def __init__(self, hass: HomeAssistant, key: str) -> None:
+        super().__init__(hass)
+        self._key = key
+        self._attr_unique_id = f"{DOMAIN}_global_{key}"
+        self._attr_translation_key = f"house_{key}"
+
+    @property
+    def house_value(self) -> Any:
+        return self.hass.data[DOMAIN]["defaults"][self._key]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.hass.data[DOMAIN]
+        yaml_value = data.get("yaml_defaults", {}).get(self._key, DEFAULTS[self._key])
+        if self._key in data["global"].settings:
+            source = "device"
+        elif yaml_value != DEFAULTS[self._key]:
+            source = "yaml"
+        else:
+            source = "default"
+        return {
+            "source": source,
+            "default": DEFAULTS[self._key],
+            "yaml_value": yaml_value if yaml_value != DEFAULTS[self._key] else None,
+            "description": self._description,
+        }
+
+    async def _async_set(self, value: Any) -> None:
+        await self.hass.data[DOMAIN]["global"].async_set_house_setting(self._key, value)

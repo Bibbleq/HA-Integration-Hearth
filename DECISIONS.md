@@ -1275,3 +1275,31 @@ Four sensors per room, all `state_class: measurement` so Home Assistant keeps lo
 No combined score: it would hide which figure moved. To keep D83, the attributes carry only settled values (finished days,
 fitted stretches, the start of a stretch in progress), never running totals. State lives in `mechanisms.performance`
 and survives restarts.
+
+## D90. House values on the Hearth device
+
+Five Tier 3 values a person tunes after watching a week of heating are entities on the *Hearth* house device, next to
+`switch.hearth_active` and `switch.hearth_paused`, so they change without editing YAML or restarting:
+
+| Entity | Key | Default | Range |
+|---|---|---|---|
+| `number.hearth_longest_preheat` | `max_preheat_min` | 120 min | 15-480, step 5 |
+| `number.hearth_fastest_warming_rate` | `rate_max` | 3.0 C/h | 0.5-15, step 0.1 |
+| `number.hearth_stand_down_length` | `standdown_timeout_min` | 180 min | 15-720, step 15 |
+| `number.hearth_today_s_outdoor_weight` | `trm_today_weight` | 0.4 | 0-1, step 0.05 |
+| `switch.hearth_learn_from_automations` | `learn_from_automations` | off | |
+
+Precedence: a room's own option (D85, the first two only), then a value set on the device, then `hearth: advanced:`, then
+`DEFAULTS`. Only values set on the device are stored (`hearth.global`, `settings`), so a key never touched keeps following
+the YAML. When both are set the device wins and the log says so once at startup, so a YAML edit that seems to do nothing is
+explained. Each entity's `source` attribute says where its value came from (`device`, `yaml` or `default`), with the
+`default` and the `yaml_value`.
+
+A change reaches every room at once (the global update re-evaluates them). A stand-down already running keeps the end it was
+given; a preheat already latched keeps its start. The today's-weight change bypasses the two-hour refresh of the blended
+running mean (D88), whose cache is keyed on the weight.
+
+Left YAML-only on purpose: `safety_factor` (the preheat learning already moves it by up to 25%, so a second hand on it
+would make neither readable), `t_ref` (slope and offset are already per-room numbers; the pivot moves every room at once),
+and the timing, guard, learning and performance internals. `setback_reduction` is not exposed: issue #19 replaces the fixed
+raise with one sized from each room's warming rate, and its upper limit becomes the house value then.

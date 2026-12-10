@@ -239,6 +239,9 @@
       },
       "apply_learning": {
         "name": "Apply learned corrections"
+      },
+      "house_learn_from_automations": {
+        "name": "Learn from automations"
       }
     },
     "number": {
@@ -256,6 +259,18 @@
       },
       "cold_morning_threshold": {
         "name": "Cold morning threshold"
+      },
+      "house_max_preheat_min": {
+        "name": "Longest preheat"
+      },
+      "house_rate_max": {
+        "name": "Fastest warming rate"
+      },
+      "house_standdown_timeout_min": {
+        "name": "Stand-down length"
+      },
+      "house_trm_today_weight": {
+        "name": "Today's outdoor weight"
       }
     },
     "sensor": {
