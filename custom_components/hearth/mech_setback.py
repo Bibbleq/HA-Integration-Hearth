@@ -12,11 +12,13 @@ from .const import (
     CONF_BAND_MAX,
     CONF_BEDTIME_DECISION_TIME,
     NUMBER_COLD_MORNING,
+    PRESET_COMFORT,
     PRESET_ECO,
     SWITCH_SETBACK,
     TIER2_DEFAULTS,
 )
 from .core.forecast import decide_setback
+from .core.preheat import warming_rate
 from .mech_skip import _dt, local_at
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,13 +70,17 @@ class SetbackMixin:
             local_at(tomorrow, self.const("forecast_morning_end"), "09:00"),
         )
         eco_base = self.vtherm.preset_temp(PRESET_ECO)
+        sizing = self._setback_sizing(tomorrow, coldest)
         decision = decide_setback(
             forecast_fresh=self.forecast_fresh(now),
             coldest_morning=coldest,
             cold_morning_threshold=self.number(NUMBER_COLD_MORNING),
             eco_base=eco_base,
-            setback_reduction=float(self.const("setback_reduction")),
+            max_raise=float(self.const("setback_max_raise")),
+            fallback_raise=float(self.const("setback_fallback_raise")),
             ceiling=self.eco_ceiling(),
+            step=float(self.const("quantise_step")),
+            **sizing,
         )
         if decision.reason == "forecast_stale":
             sb["pending_reason"] = "forecast_stale"  # retry within the late window
@@ -85,6 +91,13 @@ class SetbackMixin:
             "reason": decision.reason,
             "coldest": decision.coldest,
             "pending_reason": None,
+            "rate_used": decision.rate_used,
+            "rate_basis": decision.rate_basis,
+            "start_needed": decision.start_needed,
+            "warm_by_block": decision.warm_by_block,
+            "eco_chosen": decision.eco_target,
+            "raise_limited": decision.raise_limited,
+            "max_preheat_min_used": decision.max_preheat_min_used,
         }
         if not decision.reduce:
             sb.update(decided)
@@ -111,6 +124,37 @@ class SetbackMixin:
             }
         )
         self._diagnostic("setback_start", f"Cold morning ({decision.coldest} C): eco raised {eco_base} -> {decision.eco_target}")
+
+    def _setback_sizing(self, tomorrow: date, coldest: float | None) -> dict[str, Any]:
+        """The inputs `decide_setback` sizes a raise from, built the way `_plan_preheat` builds a warm-up (D91): tomorrow's
+        first warm-by block before the morning cutoff, its target less the solar discount, and the warming rate at the
+        coldest forecast morning temperature. `learned` False means the fixed rule applies."""
+        start = local_at(tomorrow, "00:00", "00:00")
+        cutoff = datetime.combine(tomorrow, self._morning_cutoff(), tzinfo=self.tz)
+        block = next((i for i in self.schedule_model.instances_between(start, cutoff, self.tz) if i.block.warm_by), None)
+        target = self.preheat_target_for(block.preset) if block else None
+        discount = 0.0
+        if block is not None and target is not None:
+            discount, _ = self._preheat_adjustments(block.start)
+            target -= discount
+        rate, learned = warming_rate(
+            self.warming_model,
+            target if target is not None else (self.preheat_target_for(PRESET_COMFORT) or 20.0),
+            coldest,
+            min_runs=int(self.const("min_learning_runs")),
+            default_rate=float(self.const("default_rate")),
+            rate_min=float(self.const("rate_min")),
+            rate_max=float(self.const("rate_max")),
+            early_min_runs=int(self.const("early_rate_min_runs")),
+        )
+        return {
+            "learned": learned,
+            "target": target if block is not None else None,
+            "warm_by": block.start.isoformat() if block is not None else None,
+            "rate": rate,
+            "safety_factor": float(self.const("safety_factor")) * self.learned_safety_factor_multiplier(),
+            "max_preheat_min": float(self.const("max_preheat_min")),
+        }
 
     async def _supervise_setback(self, now: datetime) -> None:
         sb = self.setback

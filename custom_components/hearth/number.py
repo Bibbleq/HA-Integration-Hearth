@@ -144,6 +144,17 @@ HOUSE_DESCRIPTIONS: tuple[HouseNumberDescription, ...] = (
         description="The most today's outdoor temperature so far counts towards the comfort offset, against the running "
         "mean (reached after 12 hours of readings). 0 turns it off.",
     ),
+    HouseNumberDescription(
+        key="setback_max_raise",
+        native_min_value=0.5,
+        native_max_value=6.0,
+        native_step=0.5,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        icon="mdi:thermometer-chevron-up",
+        mode=NumberMode.BOX,
+        description="The most the overnight setback may raise a room's eco temperature above its usual value. The raise "
+        "itself is sized from the room's warming rate; this is only the limit. Rooms that need no raise get none.",
+    ),
 )
 
 
