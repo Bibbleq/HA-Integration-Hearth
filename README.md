@@ -17,7 +17,7 @@ Four mechanisms, delivered as four phases, each behind its own switch:
 | Phase | Mechanism | Default |
 |---|---|---|
 | 1 | **Adaptive comfort offset**: the comfort target follows a running mean of outdoor temperature (EN 16798 running mean), warmer inside when it has been colder outside (D65) | on |
-| 2 | **Forecast skip** and **setback depth**: skip the morning heat when the day will do it for free; shallower overnight setback before very cold mornings | off |
+| 2 | **Forecast skip** and **setback depth**: skip the morning heat when the day will do it for free; an overnight setback raised just enough before a cold morning for the room to warm up in time | off |
 | 3 | **Warm-by schedule** with **learned preheat**: blocks say when a room should *be* warm; Hearth learns how fast each room warms and starts early enough | off |
 | 4 | **Override learning**: manual changes are recorded in a correction ledger (record-only; application is a separate flag, off) | off |
 
@@ -72,7 +72,7 @@ Then *Settings > Devices & services > Add integration > Hearth*. One Hearth room
 | `number.hearth_<room>_skip_threshold` | 18 C | Forecast high at or above which the morning heat is skipped |
 | `number.hearth_<room>_max_offset` | 1.5 C | Cap on the total adaptive offset |
 | `number.hearth_<room>_min_indoor_floor` | 16 C | Below this, no skip starts and any active skip aborts |
-| `number.hearth_<room>_cold_morning_threshold` | 2 C | Coldest 06:00-09:00 forecast hour below which the overnight setback is shallower |
+| `number.hearth_<room>_cold_morning_threshold` | 2 C | Coldest 06:00-09:00 forecast hour below which a room with no learnt warming rate gets the fixed 1.0 C setback raise. Rooms with a learnt rate ignore it (D91) |
 
 **Tier 2, config entry options** (*Configure* on the integration): target VTherm, room name, weather
 entity, outdoor sensor override, workday sensor, baseline comfort temperature, comfort band min/max (the hard clamps),
@@ -95,13 +95,20 @@ open window; on, a window opening ends the room's warm-up and puts the room back
 (`arrival_hold_min`, default 60 minutes) is the third arrival option. See
 [Expecting somebody home](#expecting-somebody-home).
 
+**Cold-morning setback** (D91). At the bedtime decision (21:30) Hearth works out whether tomorrow's first warm-by block
+could be reached within the room's longest preheat from its eco temperature, at the coldest forecast temperature for
+06:00-09:00 and the room's learnt warming rate. If it could, eco is left alone (`recovery_fits`). If not, eco goes up by
+just the shortfall, rounded up to 0.5 C and held by *Largest setback raise* and the eco ceiling (`recovery_sized`), and
+goes back at 09:00. A longer preheat limit means smaller raises. A room with no learnt rate yet keeps the old rule: a fixed
+1.0 C raise when the morning is below its cold-morning number.
+
 **Preheat limits** (per room, blank by default, D85). *Longest preheat* (`max_preheat_min`) is the earliest a warm-up may
 start before its block; *Fastest warming rate* (`rate_max`) is the fastest rate Hearth will believe from the room's own
 warm-ups. Blank uses the house value (below), else 120 minutes and 3.0 C/h. A room that falls a long
 way on a cold night needs a longer preheat (the next-block sensor says `(capped)` when the limit held a start back); a
 small room with a big radiator whose warm-ups really run at 5 C/h needs a higher rate, or Hearth starts it too early.
 
-**House values** (on the *Hearth* device, D90). Five values every room shares unless it has its own, changed on the fly:
+**House values** (on the *Hearth* device, D90). Six values every room shares unless it has its own, changed on the fly:
 
 | Entity | Default | Meaning |
 |---|---|---|
@@ -109,6 +116,7 @@ small room with a big radiator whose warm-ups really run at 5 C/h needs a higher
 | `number.hearth_fastest_warming_rate` | 3.0 C/h | The house *Fastest warming rate* (a room's own setting wins) |
 | `number.hearth_stand_down_length` | 180 min | How long a room is left alone after a change Hearth did not make (or until the next block) |
 | `number.hearth_today_s_outdoor_weight` | 0.4 | How much today's outdoor so far counts towards the comfort offset (D88); 0 is off |
+| `number.hearth_largest_setback_raise` | 2.0 C | The most the cold-morning setback may raise a room's eco (D91); the raise itself is sized per room |
 | `switch.hearth_learn_from_automations` | off | Learn from automations', scripts' and the Scheduler's changes as well as people's |
 
 A value set here wins over the same key under `hearth: advanced:` (the log says so at startup); a key never set here keeps
@@ -127,6 +135,7 @@ hearth:
     safety_factor: 1.15
     max_preheat_min: 120       # the house value; number.hearth_longest_preheat and a room's own setting win (D85, D90)
     trm_today_weight: 0.4      # how much today's outdoor so far counts towards the comfort offset; 0 = off (D88)
+    setback_max_raise: 2.0     # C, the most the sized cold-morning setback may raise eco; number.hearth_largest_setback_raise wins (D91; was setback_reduction)
     learn_from_automations: false   # true: learn from automation-made changes too
     source_reenable_grace_s: 15     # a preset change this soon after a Scheduler source comes on is the Scheduler's
 ```
@@ -143,7 +152,7 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 | `sensor.hearth_<room>_comfort_target` | Computed comfort target (pre-quantise) with the applied offset, quantised value and last write |
 | `sensor.hearth_<room>_skip_status` | idle / preview / active / aborted, with reason, threshold and forecast basis |
 | `sensor.hearth_<room>_skip_preview` | Today until the decision time, then tomorrow: likely / unlikely / unknown, with the forecast basis |
-| `sensor.hearth_<room>_setback_status` | idle / active, with the coldest-morning forecast, eco base and target, restore time |
+| `sensor.hearth_<room>_setback_status` | idle / active, with the reason (`recovery_fits`, `recovery_sized`, `no_warm_by_block`, ...), the rate and start temperature it sized from, the eco it chose, the coldest-morning forecast, eco base and target, restore time |
 | `sensor.hearth_<room>_warming_rate` | C/h at the current outdoor temperature, with model constants and run count |
 | `sensor.hearth_<room>_time_to_comfort` | Minutes the room would take to reach its comfort target from now, at its own learnt warming rate (D69). An uncapped estimate (preheat's `max_preheat_min` does not apply), rounded to whole minutes, 0 at or above target, unknown while the target or the room temperature is. Attributes: `target`, `deficit`, `rate`, `basis` (`fit` / `median` / `default`) and `capped_lead` (what preheat would use). Updates while the house is paused or the room is dormant, because it only reads |
 | `sensor.hearth_time_to_comfort_max` | The largest `time_to_comfort` of the rooms Hearth is driving (observing rooms are left out), with the room's name in the `room` attribute. Unknown when no room has a value. One for the house, on the *Hearth* device. For an outside automation: "how long would the house take", read while nobody is home |
