@@ -39,6 +39,7 @@ from .const import (
     CONF_SKIP_END_TIME,
     CONF_VTHERM,
     CONF_WEATHER,
+    ROOM_CONST_OPTIONS,
     DEFAULT_COLD_MORNING_THRESHOLD,
     DEFAULT_MAX_OFFSET,
     DEFAULT_MIN_INDOOR_FLOOR,
@@ -66,11 +67,12 @@ from .const import (
     SWITCH_SCHEDULE,
     TIER2_DEFAULTS,
 )
-from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, comfort_target, seed_running_mean
+from .core.comfort import ComfortResult, RunningMeanState, RunningMeanTracker, comfort_target, effective_running_mean, seed_running_mean
 from .core.override import WriteLog, WriteRecord
 from .core.retry import LOG_AGAIN, LOG_FIRST, WriteFailures, retry_delay
 from .mech_arrival import ArrivalMixin
 from .mech_learning import LearningMixin
+from .mech_performance import PerformanceMixin
 from .mech_profile import ProfileMixin
 from .mech_schedule import ScheduleMixin
 from .mech_setback import SetbackMixin
@@ -101,7 +103,9 @@ def parse_hhmm(value: str, fallback: str) -> time:
     return time(0, 0)
 
 
-class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin):
+class HearthRoom(
+    PerformanceMixin, ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixin, ArrivalMixin, ScheduleMixin, SkipMixin, SetbackMixin
+):
     """Controller for one VTherm.
 
     Mixin order matters: a later phase's mixin overrides the hooks of an earlier one.
@@ -147,12 +151,14 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         self._missing_presets_reported = False
         self.new_room = False
         self._resume_pending = False  # the pause just ended: re-apply the current schedule block once the room is in scope
+        self._trm_effective: tuple[datetime, float | None, tuple] | None = None  # D88: (computed at, value), in memory only
         self._init_schedule()
         self._init_profile()
         self._init_source()
         self._init_learning()
         self._init_transfer()
         self._init_arrival()
+        self._init_performance()
 
     # ------------------------------------------------------------- config access
 
@@ -172,7 +178,13 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         return TIER2_DEFAULTS.get(key, default)
 
     def const(self, key: str) -> Any:
-        """Tier 3 constant, honouring `hearth: advanced:` overrides."""
+        """Tier 3 constant: the room's own value where the room settings have one (D85), else the house value
+        (`hearth: advanced:` overrides, then DEFAULTS)."""
+        if key in ROOM_CONST_OPTIONS and (own := self.entry.options.get(key)) not in (None, ""):
+            try:
+                return float(own)
+            except (TypeError, ValueError):
+                pass
         return self.hass.data[DOMAIN]["defaults"][key]
 
     @property
@@ -358,6 +370,7 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         self._load_source_state()
         self._load_learning_state()
         self._load_arrival_state()
+        self._load_performance_state()
 
     def _dump_mechanisms(self) -> dict:
         self._dump_schedule_state()
@@ -365,6 +378,7 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         self._dump_source_state()
         self._dump_learning_state()
         self._dump_arrival_state()
+        self._dump_performance_state()
         return dict(self.mechanisms)
 
     def _data_to_save(self) -> dict:
@@ -515,6 +529,7 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
         await self._evaluate_skip(now)
         await self._evaluate_setback(now)
         await self._evaluate_schedule(now)
+        self._evaluate_performance(now)  # D89
 
     def _update_dormant(self) -> None:
         reason = self._compute_dormant()
@@ -572,13 +587,35 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
     def dormant(self) -> bool:
         return self.dormant_reason is not None
 
+    def comfort_running_mean(self, now: datetime) -> float | None:
+        """D88: the running mean the comfort offset uses: T_rm with today's outdoor so far blended in, refreshed every
+        `trm_today_refresh_min` (and whenever T_rm itself moves) so the target does not chase each sample."""
+        rm = self.running_mean
+        cached = self._trm_effective
+        refresh = timedelta(minutes=float(self.const("trm_today_refresh_min")))
+        weight = float(self.const("trm_today_weight"))
+        key = (rm.t_rm, rm.t_rm_day, weight)  # a new weight set on the Hearth device (D90) applies at once
+        if cached is not None and now - cached[0] < refresh and cached[2] == key:
+            return cached[1]
+        cur = rm.current
+        value = effective_running_mean(
+            rm.t_rm,
+            cur.mean if cur is not None else None,
+            cur.count if cur is not None else 0,
+            weight,
+            int(self.const("trm_today_full_samples")),
+        )
+        self._trm_effective = (now, value, key)
+        return value
+
     async def _evaluate_adaptive(self, now: datetime, force_write: bool) -> None:
         lo, hi = self.band
         hold = self.seed_hold_active or self.running_mean.frozen
+        t_rm = self.comfort_running_mean(now)
         self.comfort = comfort_target(
             float(self.option(CONF_BASE_TEMP)),
             self.number(NUMBER_SLOPE),
-            self.running_mean.t_rm,
+            t_rm,
             float(self.const("t_ref")),
             lo,
             hi,
@@ -597,7 +634,7 @@ class HearthRoom(ProfileMixin, SchedulerSourceMixin, TransferMixin, LearningMixi
                 else comfort_target(
                     base,
                     self.number(NUMBER_SLOPE),
-                    self.running_mean.t_rm,
+                    t_rm,
                     float(self.const("t_ref")),
                     lo,
                     hi,

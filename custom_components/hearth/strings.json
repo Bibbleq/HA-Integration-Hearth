@@ -31,7 +31,9 @@
           "schedule_source": "Schedule source",
           "scheduler_entity_ids": "Scheduler schedules (schedule source)",
           "warm_by_presets": "Presets that count as warm-by",
-          "skippable_first_morning": "First morning block is skippable"
+          "skippable_first_morning": "First morning block is skippable",
+          "max_preheat_min": "Longest preheat (minutes)",
+          "rate_max": "Fastest warming rate (°C/h)"
         },
         "data_description": {
           "weather_entity_id": "Optional. Leave empty to share another room's weather entity or the first one in Home Assistant.",
@@ -49,7 +51,9 @@
           "schedule_source": "Where this room's weekly schedule comes from. Scheduler: the Scheduler schedules picked below (if none are picked, the schedule set with hearth.set_schedule, as before). Explicit: the schedule set with hearth.set_schedule; any Scheduler schedules picked below are ignored and handed back.",
           "scheduler_entity_ids": "Optional. Scheduler component schedules (switch.schedule_*) that define this room's weekly schedule. When set, Hearth derives the schedule from them and hearth.set_schedule is refused for this room. When the room's schedule switch is on, Hearth switches these schedules off itself and switches them back on when it stops driving the room.",
           "warm_by_presets": "Slots that set one of these presets become warm-by blocks (with preheat); the rest switch at their start time.",
-          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip."
+          "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip.",
+          "max_preheat_min": "Optional. The earliest a warm-up may start before its block, for this room. Leave empty for the house value (120 minutes unless hearth: advanced: max_preheat_min says otherwise). A room that cools a long way on cold nights needs more; one that warms fast can have less.",
+          "rate_max": "Optional. The fastest warming rate Hearth will believe for this room. Leave empty for the house value (3.0 °C/h). Raise it for a small room with a big radiator, whose warm-ups really run faster: capped, Hearth starts its preheat too early and it overshoots."
         }
       }
     },
@@ -142,7 +146,9 @@
           "skippable_first_morning": "First morning block is skippable",
           "arrival_hold_min": "Stay-warm time after an expected arrival (minutes)",
           "arrival_turn_on": "Arrival turns the thermostat on if it is off",
-          "arrival_window_ends": "An open window ends an arrival warm-up"
+          "arrival_window_ends": "An open window ends an arrival warm-up",
+          "max_preheat_min": "Longest preheat (minutes)",
+          "rate_max": "Fastest warming rate (°C/h)"
         },
         "data_description": {
           "weather_entity_id": "Optional. Leave empty to share another room's weather entity or the first one in Home Assistant.",
@@ -163,7 +169,9 @@
           "skippable_first_morning": "The first warm-by block of each day before the morning cutoff (12:00) may be suppressed by the forecast skip.",
           "arrival_hold_min": "When hearth.expect_arrival was called and nobody comes, a room Hearth has warmed stays warm this long past the latest ETA, then goes back to what it was doing. 60 by default. A bedroom can let go sooner than the living room.",
           "arrival_turn_on": "Off by default: an expected arrival leaves a room whose thermostat is off alone (it is listed under rooms_skipped on binary_sensor.hearth_arrival_expected, and plans normally if somebody turns the thermostat on while the arrival is live). On: Hearth turns the thermostat on to warm the room, and turns it off again if nobody arrives. A hearth.hold in a paused house follows the same setting.",
-          "arrival_window_ends": "Off by default: an open window does not stop an arrival warm-up, which carries on when the window closes. On: a window opening ends this room's warm-up and puts the room back as Hearth found it. It does not start again for the same arrival; a new hearth.expect_arrival call plans it afresh. A thermostat that is unavailable or still starting never ends a warm-up."
+          "arrival_window_ends": "Off by default: an open window does not stop an arrival warm-up, which carries on when the window closes. On: a window opening ends this room's warm-up and puts the room back as Hearth found it. It does not start again for the same arrival; a new hearth.expect_arrival call plans it afresh. A thermostat that is unavailable or still starting never ends a warm-up.",
+          "max_preheat_min": "Optional. The earliest a warm-up may start before its block, for this room. Leave empty for the house value (120 minutes unless hearth: advanced: max_preheat_min says otherwise). A room that cools a long way on cold nights needs more; one that warms fast can have less.",
+          "rate_max": "Optional. The fastest warming rate Hearth will believe for this room. Leave empty for the house value (3.0 °C/h). Raise it for a small room with a big radiator, whose warm-ups really run faster: capped, Hearth starts its preheat too early and it overshoots."
         }
       }
     },
@@ -231,6 +239,9 @@
       },
       "apply_learning": {
         "name": "Apply learned corrections"
+      },
+      "house_learn_from_automations": {
+        "name": "Learn from automations"
       }
     },
     "number": {
@@ -248,6 +259,18 @@
       },
       "cold_morning_threshold": {
         "name": "Cold morning threshold"
+      },
+      "house_max_preheat_min": {
+        "name": "Longest preheat"
+      },
+      "house_rate_max": {
+        "name": "Fastest warming rate"
+      },
+      "house_standdown_timeout_min": {
+        "name": "Stand-down length"
+      },
+      "house_trm_today_weight": {
+        "name": "Today's outdoor weight"
       }
     },
     "sensor": {
@@ -310,6 +333,18 @@
           "idle": "Idle",
           "active": "Active"
         }
+      },
+      "arrival_error": {
+        "name": "Arrival error"
+      },
+      "overshoot": {
+        "name": "Overshoot"
+      },
+      "heat_loss_rate": {
+        "name": "Heat loss rate"
+      },
+      "heating_per_degree_day": {
+        "name": "Heating per degree-day"
       }
     },
     "binary_sensor": {

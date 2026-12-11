@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (798 tests at 0.8.1: 338 pure-core, 460 HA-level) | green locally; CI to confirm |
+| pytest (825 tests at 0.8.2) | green locally; CI to confirm |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,6 +100,24 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **0.8.2**: preheat limits per room and performance figures (D84-D89, issues #12-#17). Found reviewing the 1-4 Dec 2026
+  cold snap on the house: the Living Room's 07:00 warm-up held at the 120-minute limit on 4 Dec and arrived about 0.5 C short,
+  nothing was learnt from it, and the comfort offset ran a day behind the weather.
+  - D84 (#14): a refused entity write is not recorded as published, so the next update writes it again.
+  - D85 (#12): *Longest preheat* and *Fastest warming rate* are per-room options; blank = the house value.
+  - D86 (#16): the next-block sensor says "(capped)" and its attributes explain the lead.
+  - D87 (#13): a warm-by block that starts 0.3 C or more short, with nobody reacting, is a `late_arrival` entry in the
+    preheat bucket at weight 0.5; not when the start was capped (the limit was the cause).
+  - D88 (#15): the comfort offset blends today's outdoor so far into T_rm, up to 0.4, refreshed two-hourly.
+  - D89 (#17): sensors `arrival_error`, `overshoot`, `heat_loss_rate`, `heating_per_degree_day` per room.
+  - D90: house values on the Hearth device: `number.hearth_longest_preheat`, `number.hearth_fastest_warming_rate`,
+    `number.hearth_stand_down_length`, `number.hearth_today_s_outdoor_weight`, `switch.hearth_learn_from_automations`.
+    Set there, they win over `hearth: advanced:`; only set values are stored. Tests: `tests/test_house_settings.py` (8).
+  - Tests: `tests/test_preheat_and_performance.py` (19). `test_failed_writes.py::test_a_hold_put_back_that_fails_is_kept_and_retried`
+    fails about one run in three under `-n auto` on 0.8.1 too (seen 2026-12-09); not changed here.
+  - To verify live: after a cold night the Living Room's arrival record (`sensor.hearth_living_room_arrival_error`
+    attribute `recent`) and, if the house limit is 180 (`hearth: advanced:`), no "(capped)" on its next block; the heat
+    loss rate fills after the first night without heating; heating per degree-day after the first full day.
 - **0.8.1**: a failed write is owed, not applied (D82), and Hearth entities publish only when something changed (D83). Found on
   the house on 2026-12-07: at start an automation set 13 thermostats' HVAC modes at once, Home Assistant's runaway-event guard
   tripped and refused events, Hearth's eco write to the Office raised, and the room's state said it had been applied.
