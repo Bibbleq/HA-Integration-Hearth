@@ -1301,5 +1301,48 @@ running mean (D88), whose cache is keyed on the weight.
 
 Left YAML-only on purpose: `safety_factor` (the preheat learning already moves it by up to 25%, so a second hand on it
 would make neither readable), `t_ref` (slope and offset are already per-room numbers; the pivot moves every room at once),
-and the timing, guard, learning and performance internals. `setback_reduction` is not exposed: issue #19 replaces the fixed
-raise with one sized from each room's warming rate, and its upper limit becomes the house value then.
+and the timing, guard, learning and performance internals. (`setback_reduction` was left off this list because issue #19 was
+going to replace it. D91 did, and its upper limit, `setback_max_raise`, is the sixth house number.)
+
+## D91. The cold-morning setback is sized from each room's warming rate
+
+Found reviewing 1-9 Dec 2026: no room ever cooled to its eco temperature (eco 15 C, rooms bottomed out at 17-19 C), so the
+fixed +1.0 C raise on a cold night (15 to 16) changed nothing, while the slow rooms still arrived short at warm-by (the
+Living Room's 120-minute warm-up on 4 Dec). Owner ruling, 2026-12-11: eco is not set higher than it needs to be. A raise
+happens only on a night the room could not otherwise warm up within its preheat limit, and only by as much as needed.
+
+At the bedtime decision, for a room with a learnt warming rate:
+
+1. Take tomorrow's first warm-by block before the morning cutoff, and its target (`preheat_target_for`, less the solar
+   discount, as preheat does). No such block: no raise, reason `no_warm_by_block`.
+2. Take the rate from the same `warming_rate` call and bounds as preheat, at the coldest 06:00-09:00 forecast temperature.
+3. `gap = rate x max_preheat_min / 60 / safety`, with the safety factor and its learning multiplier that preheat uses.
+   `start_needed = target - gap`.
+4. If eco is already at or above `start_needed`: no raise, reason `recovery_fits`. The cold-morning number does not gate a
+   learnt room; this check replaces it.
+5. Otherwise eco goes to `start_needed` rounded up to the 0.5 C setpoint step, held to eco plus `setback_max_raise` and to
+   the eco ceiling (band maximum, never above comfort). Reason `recovery_sized`; `raise_limited` is true when the maximum
+   raise was what held it. A target at or below eco after the caps is `no_headroom`.
+
+Rounding tolerates 0.05 C: a start of 17.52 C is 17.5, not 18.0. A hundredth of a degree is not worth half a degree of
+wasted eco, and the safety factor covers it many times over.
+
+Rooms with no learnt rate (fewer than two clean runs) keep the old rule: the cold-morning threshold, then a fixed raise of
+`setback_fallback_raise` (1.0 C, a Tier 3 value). A stale or missing forecast changes nothing and retries inside the late
+window, as before. The restore at 09:00, the D82 write-failure handling and the late-decision window are unchanged.
+
+`setback_reduction` is renamed `setback_max_raise` and is now only the upper limit on a sized raise (default 2.0 C). It is
+a house value on the Hearth device, `number.hearth_largest_setback_raise` (0.5-6.0 C, step 0.5), with the D90 precedence:
+device, then `hearth: advanced:`, then the default. The old YAML key `setback_reduction` is still read as `setback_max_raise`
+with a one-time deprecation warning in the log; the new key wins if both are set. A change on the device re-evaluates the
+rooms, but a setback already applied keeps the eco it wrote until its restore.
+
+It shares one budget with `max_preheat_min` (D85): a longer preheat limit closes more of the gap by heating, so the raise is
+smaller or none. Raising the limit from 120 to 180 minutes at 1.5 C/h and a 21.0 C target lowers the start needed from
+18.4 C to 16.7 C.
+
+The setback sensor gains `rate_used`, `rate_basis` (`learned` or `fallback`), `start_needed`, `warm_by_block`,
+`forecast_coldest` (alongside `coldest_morning_forecast`), `eco_chosen`, `raise_limited` and `max_preheat_min_used`. They are
+kept in the setback state, so they survive a restart.
+
+Not in scope: using the heat loss rate (D89) to predict whether the room would cool to eco overnight at all.
