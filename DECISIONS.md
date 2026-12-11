@@ -1195,3 +1195,111 @@ Looking for a self-sustaining evaluation, none was found: a VTherm state change 
 that changes nothing writes nothing to the VTherm, so it asks for none. The only evaluation that asks for another is a
 failed write (D82), and that is delayed and backs off. Coalescing the evaluations that several triggers ask for at the same
 moment (the poll, a decision-time tick and a block timer) was considered and not built: it would delay a write.
+
+## D84. A refused entity write is not published
+
+D83 recorded what an entity wrote before the write. When Home Assistant refused the write (its guard against more than
+10,000 events queued while one event dispatches, seen at the house's start on 2026-12-08), the record still said the value
+was out, so the next update with the same value skipped the write and the entity kept its old value until the value next
+changed. `PublishOnChange.async_write_ha_state` now records only after the write returns; a write that raises forgets the
+last record, so the next update writes again. The exception still propagates, as before.
+
+## D85. A room's own longest preheat and fastest warming rate
+
+`max_preheat_min` (120) and `rate_max` (3.0 C/h) were house-wide Tier 3 constants. On 4 Dec 2026 (outdoor low -3.9 C) the
+Living Room fell to 17.6 C overnight, wanted about 2 h 20 to reach 21.0 and got the 120-minute limit: it was about 20.5 C at
+its 07:00 block and reached comfort around 07:30-08:00. In the same week the Main Bedroom and Daniel learnt warm-ups of 3-7
+C/h that the 3.0 cap flattened, so their preheat started early and they overshot. Rooms differ, so both are now per-room
+options (*Longest preheat*, *Fastest warming rate*), blank by default. `HearthRoom.const` returns the room's value when it
+has one and the house value (`hearth: advanced:`, then `DEFAULTS`) when blank, so every reader (preheat, arrival, hold,
+time-to-comfort, the warming-rate sensor) follows without its own change. A blank field is removed from the options, so
+clearing it goes back to the house value.
+
+## D86. The preheat plan says why
+
+`PreheatPlan` carries `lead_min_uncapped`, `max_preheat_min` and `safety_factor`, and `capped` is true when the cap, not
+the room, set the lead. The next-block state adds "(capped)" to the estimate, and its attributes add the uncapped lead,
+`preheat_capped`, the cap, the safety factor, the rate basis, `rate_max` and the comfort target. The preheat latch records
+whether its start was capped (`capped`, `lead_min_uncapped`), for D87. Diagnosing the 4 Dec morning took a history
+query; the state now says it.
+
+## D87. Late arrivals teach the preheat bucket
+
+Preheat shortfall was learnt only from a person's reaction after warm-by (a turn-up, boost or knob turn). A room that was
+late with nobody home, or with nobody bothering, taught nothing: on 4 Dec the Living Room was 0.5 C short and
+`learning_preheat_shortfall` stayed 0. As each warm-by block starts, Hearth records the room's temperature against the
+preheat target (the latch's target, which carries any solar discount, else the preset's). Short by `self_shortfall_min_c`
+(0.3 C) or more, it adds a `late_arrival` entry to the preheat bucket at `self_shortfall_weight` (0.5, half a person's
+override: Hearth's own reading of its own result), which through the existing bounded multiplier lengthens future leads.
+Not learnt: learning off or a profile that does not learn; schedule or preheat not acting (observing, switched off);
+dormant or a window open; a stand-down, skip, arrival or hold; a change from outside in the last `learn_max_run_min`
+(240), whose own entry says what was wanted. **Not learnt when the start was capped:** the limit, not the warming
+estimate, made the room late, and a bigger safety factor would not start it any earlier (once the limit is raised it would
+overshoot instead). Such a block is recorded, counted on the arrival-error sensor (`capped_7d`) and sent as a
+`late_arrival` diagnostic pointing at the room's longest-preheat setting. This changes issue #13's suggestion of a
+heavier weight for capped starts, for that reason. Early arrivals are not learnt here (overshoot is measured, D89, but does
+not feed a bucket).
+
+## D88. Today's outdoor temperature reaches the comfort offset the same day
+
+The running mean (T_rm) moves when a finished day is folded in at 00:10. From 1 to 4 Dec 2026 the mild 1 Dec (13.5 C mean)
+lifted T_rm from 5.0 to 6.8 during the two coldest days, so the D65 offset lowered comfort (21.25 to 20.99) just as it
+turned cold, and peaked on 5 Dec after it had warmed up. The comfort offset now uses
+`T_eff = (1 - w) T_rm + w * today_so_far`, with `w = trm_today_weight * min(1, samples / trm_today_full_samples)`
+(0.4 and 48, i.e. full weight after twelve hours of 15-minute samples; 0 turns it off). T_rm itself, its daily fold,
+learning contexts and the skip threshold are unchanged. The blended value is recomputed every `trm_today_refresh_min`
+(120) or when T_rm moves, so the comfort target does not follow every sample across a rounding boundary. Shown as
+`t_rm_effective` on the running-mean sensor. Two tests sat exactly on the 21.25 rounding boundary at T_rm 7.5 and moved to
+7.0.
+
+## D89. Per-room performance figures
+
+Four sensors per room, all `state_class: measurement` so Home Assistant keeps long-term statistics:
+
+- **Arrival error** (C): target minus room temperature as each warm-by block starts (D87 records it). Blocks that started
+  more than `arrival_observe_window_min` (10) ago when first seen (Home Assistant was down) are not judged. Observing
+  rooms are recorded but left out of the sensor.
+- **Overshoot** (C): from the start of a warm-by block, when the room first reaches target (within
+  `learn_reach_tolerance`) the peak over the next `overshoot_window_min` (90) is followed; overshoot is the peak above target.
+  The block ending first closes it. Minutes to reach target are kept on the record.
+- **Heat loss rate** (1/h): k in dT/dt = -k (T_in - T_out), fitted over each stretch with no heating, as
+  `ln((T0 - To) / (T1 - To)) / hours` with the stretch's mean outdoor temperature. A stretch starts `cooling_settle_min` (30)
+  after heating last ran (the radiator is still warm), ends when heating starts, the window opens, readings stop for more
+  than 15 minutes, or the room warms `cooling_gain_tolerance_c` (0.2) above its lowest (sun, cooking, people); it counts if
+  it lasted an hour, started 5 C or more above outdoor and fell 0.3 C or more. The sensor is the median of the last 10.
+- **Heating minutes per degree-day**: minutes the VTherm reported `heating`, per degree-day (base 15.5 C, as on the house's
+  efficiency row), for yesterday. Integrated between evaluations (left Riemann, gaps capped at 15 minutes, split at local
+  midnight). None on a day under 0.5 degree-days or with under 18 hours of outdoor readings. A share of boiler time, not
+  energy: Tado valves report idle while part-open, and a non-calling zone heats on another zone's call.
+
+No combined score: it would hide which figure moved. To keep D83, the attributes carry only settled values (finished days,
+fitted stretches, the start of a stretch in progress), never running totals. State lives in `mechanisms.performance`
+and survives restarts.
+
+## D90. House values on the Hearth device
+
+Five Tier 3 values a person tunes after watching a week of heating are entities on the *Hearth* house device, next to
+`switch.hearth_active` and `switch.hearth_paused`, so they change without editing YAML or restarting:
+
+| Entity | Key | Default | Range |
+|---|---|---|---|
+| `number.hearth_longest_preheat` | `max_preheat_min` | 120 min | 15-480, step 5 |
+| `number.hearth_fastest_warming_rate` | `rate_max` | 3.0 C/h | 0.5-15, step 0.1 |
+| `number.hearth_stand_down_length` | `standdown_timeout_min` | 180 min | 15-720, step 15 |
+| `number.hearth_today_s_outdoor_weight` | `trm_today_weight` | 0.4 | 0-1, step 0.05 |
+| `switch.hearth_learn_from_automations` | `learn_from_automations` | off | |
+
+Precedence: a room's own option (D85, the first two only), then a value set on the device, then `hearth: advanced:`, then
+`DEFAULTS`. Only values set on the device are stored (`hearth.global`, `settings`), so a key never touched keeps following
+the YAML. When both are set the device wins and the log says so once at startup, so a YAML edit that seems to do nothing is
+explained. Each entity's `source` attribute says where its value came from (`device`, `yaml` or `default`), with the
+`default` and the `yaml_value`.
+
+A change reaches every room at once (the global update re-evaluates them). A stand-down already running keeps the end it was
+given; a preheat already latched keeps its start. The today's-weight change bypasses the two-hour refresh of the blended
+running mean (D88), whose cache is keyed on the weight.
+
+Left YAML-only on purpose: `safety_factor` (the preheat learning already moves it by up to 25%, so a second hand on it
+would make neither readable), `t_ref` (slope and offset are already per-room numbers; the pivot moves every room at once),
+and the timing, guard, learning and performance internals. `setback_reduction` is not exposed: issue #19 replaces the fixed
+raise with one sized from each room's warming rate, and its upper limit becomes the house value then.

@@ -46,6 +46,15 @@ class PreheatPlan:
     t_out: float | None
     solar_discount: float
     latched: bool = False  # D62: preheat is running; `start` is when it started, not a fresh estimate
+    # D86: why the lead is what it is
+    lead_min_uncapped: float = 0.0  # deficit / rate * safety factor, before the cap
+    max_preheat_min: float = 0.0  # the cap in force for this room (D85)
+    safety_factor: float = 1.0
+
+    @property
+    def capped(self) -> bool:
+        """D86: the cap, not the room, set the lead."""
+        return self.max_preheat_min > 0 and self.lead_min_uncapped > self.max_preheat_min + 1e-6
 
 
 class ScheduleMixin:
@@ -162,8 +171,23 @@ class ScheduleMixin:
             early_min_runs=int(self.const("early_rate_min_runs")),
         )
         safety = float(self.const("safety_factor")) * self.learned_safety_factor_multiplier()
-        lead = lead_minutes(deficit, rate, safety_factor=safety, max_preheat_min=float(self.const("max_preheat_min")))
-        return PreheatPlan(block, target, deficit, rate, learned, lead, preheat_start(block.start, lead), t_out, discount)
+        cap = float(self.const("max_preheat_min"))
+        lead = lead_minutes(deficit, rate, safety_factor=safety, max_preheat_min=cap)
+        uncapped = lead_minutes(deficit, rate, safety_factor=safety, max_preheat_min=float("inf"))
+        return PreheatPlan(
+            block,
+            target,
+            deficit,
+            rate,
+            learned,
+            lead,
+            preheat_start(block.start, lead),
+            t_out,
+            discount,
+            lead_min_uncapped=uncapped,
+            max_preheat_min=cap,
+            safety_factor=safety,
+        )
 
     def _preheat_adjustments(self, warm_by: datetime) -> tuple[float, float | None]:
         """The solar-gain discount and the outdoor temperature to plan a warm-up that must finish at `warm_by` with
@@ -218,6 +242,8 @@ class ScheduleMixin:
             return
         self.preheat_plan = self._plan_preheat(now)
         current = self.current_block(now)
+        self._observe_warm_by(now, current)  # D87, D89: before the latch for this block lets go
+        self._track_arrival(now, current)
         desired = current
         reason = "schedule"
         if self.driving:
@@ -311,6 +337,9 @@ class ScheduleMixin:
             "start_temp": self.snapshot.current_temp,
             "target": plan.target,
             "why": "boost_ended" if bridged and plan.start > now else "plan",
+            # D86, D87: whether the cap held the start back (the warm-up was owed more time than it got)
+            "capped": plan.capped,
+            "lead_min_uncapped": round(plan.lead_min_uncapped, 1),
         }
         self.sched["preheat_changed_at"] = now.isoformat()
         self._mark_settle("preheat", now)
@@ -355,6 +384,9 @@ class ScheduleMixin:
             return
         lead = max(0.0, (plan.block.start - started).total_seconds() / 60)
         self.preheat_plan = replace(plan, start=started, lead_min=lead, latched=True)
+
+    def preheat_latch(self) -> dict[str, Any] | None:
+        return self.sched.get("preheat")
 
     def _arm_schedule_timer(self, now: datetime) -> None:
         """One-shot timer for the next instant the schedule needs to act."""

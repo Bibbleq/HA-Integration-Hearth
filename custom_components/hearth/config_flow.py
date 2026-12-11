@@ -27,6 +27,8 @@ from .const import (
     CONF_BASE_TEMP,
     CONF_BEDTIME_DECISION_TIME,
     CONF_BOOST_BASE_TEMP,
+    CONF_MAX_PREHEAT,
+    CONF_RATE_MAX,
     CONF_OUTDOOR_SENSOR,
     CONF_PROFILE_LEARNING,
     CONF_PROFILE_NAME,
@@ -126,6 +128,13 @@ def _tier2_schema(current: dict[str, Any]) -> vol.Schema:
             vol.Required(CONF_SKIP_DECISION_TIME, default=_time_default(get(CONF_SKIP_DECISION_TIME))): selector.TimeSelector(),
             vol.Required(CONF_SKIP_END_TIME, default=_time_default(get(CONF_SKIP_END_TIME))): selector.TimeSelector(),
             vol.Required(CONF_BEDTIME_DECISION_TIME, default=_time_default(get(CONF_BEDTIME_DECISION_TIME))): selector.TimeSelector(),
+            # D85: blank means the house value
+            vol.Optional(CONF_MAX_PREHEAT, description={"suggested_value": current.get(CONF_MAX_PREHEAT)}): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=15, max=480, step=5, unit_of_measurement="min", mode=selector.NumberSelectorMode.BOX)
+            ),
+            vol.Optional(CONF_RATE_MAX, description={"suggested_value": current.get(CONF_RATE_MAX)}): selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0.5, max=15, step=0.1, unit_of_measurement="°C/h", mode=selector.NumberSelectorMode.BOX)
+            ),
         }
     )
 
@@ -147,8 +156,8 @@ def _normalise(user_input: dict[str, Any]) -> dict[str, Any]:
     for key in (CONF_SKIP_DECISION_TIME, CONF_SKIP_END_TIME, CONF_BEDTIME_DECISION_TIME):
         if key in out:
             out[key] = _time_store(out[key])
-    for key in (CONF_WEATHER, CONF_OUTDOOR_SENSOR, CONF_WORKDAY, CONF_SCHEDULER_ENTITIES):
-        if key in out and not out[key]:
+    for key in (CONF_WEATHER, CONF_OUTDOOR_SENSOR, CONF_WORKDAY, CONF_SCHEDULER_ENTITIES, CONF_MAX_PREHEAT, CONF_RATE_MAX):
+        if key in out and out[key] in (None, "", []):
             out.pop(key)
     return out
 
@@ -212,8 +221,8 @@ class HearthOptionsFlow(OptionsFlow):
             errors = _validate(user_input)
             if not errors:
                 options = {**self.config_entry.options, **_normalise(user_input)}
-                for key in (CONF_WEATHER, CONF_OUTDOOR_SENSOR, CONF_WORKDAY, CONF_SCHEDULER_ENTITIES):
-                    if key not in user_input or not user_input.get(key):
+                for key in (CONF_WEATHER, CONF_OUTDOOR_SENSOR, CONF_WORKDAY, CONF_SCHEDULER_ENTITIES, CONF_MAX_PREHEAT, CONF_RATE_MAX):
+                    if key not in user_input or user_input.get(key) in (None, "", []):
                         options.pop(key, None)
                 return self.async_create_entry(title="", data=options)
         return self.async_show_form(step_id="init", data_schema=_tier2_schema(user_input or dict(self.config_entry.options)), errors=errors)

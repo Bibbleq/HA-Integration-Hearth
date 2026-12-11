@@ -6,14 +6,12 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, ROOM_SWITCHES, SIGNAL_GLOBAL_UPDATE, SWITCH_DEFAULTS
-from .entity import HearthEntity, PublishOnChange
+from .const import DOMAIN, HOUSE_SWITCHES, ROOM_SWITCHES, SWITCH_DEFAULTS
+from .entity import HearthEntity, HouseEntity, HouseSettingEntity
 from .room import HearthRoom
 
 ICONS = {
@@ -35,6 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     if global_state.owner_entry_id == entry.entry_id:
         entities.append(GlobalActiveSwitch(hass))
         entities.append(GlobalPausedSwitch(hass))
+        entities.extend(HouseSettingSwitch(hass, key) for key in HOUSE_SWITCHES)
     async_add_entities(entities)
 
 
@@ -64,27 +63,8 @@ class RoomMechanismSwitch(HearthEntity, SwitchEntity):
         self._publish_if_changed()
 
 
-class _GlobalSwitch(PublishOnChange, SwitchEntity):
+class _GlobalSwitch(HouseEntity, SwitchEntity):
     """Shared plumbing for the integration-wide switches."""
-
-    _attr_has_entity_name = True
-    _attr_should_poll = False
-
-    def __init__(self, hass: HomeAssistant) -> None:
-        self.hass = hass
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, "global")},
-            name="Hearth",
-            manufacturer="Hearth",
-            model="Global controls",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_GLOBAL_UPDATE, self._on_update))
-
-    @callback
-    def _on_update(self) -> None:
-        self._publish_if_changed()
 
 
 class GlobalActiveSwitch(_GlobalSwitch):
@@ -128,3 +108,23 @@ class GlobalPausedSwitch(_GlobalSwitch):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.hass.data[DOMAIN]["global"].async_set_paused(False)
+
+
+class HouseSettingSwitch(HouseSettingEntity, SwitchEntity):
+    """A house on/off value (D90), e.g. switch.hearth_learn_from_automations."""
+
+    _attr_icon = "mdi:robot"
+    _description = (
+        "On: changes made by automations, scripts and the Scheduler are learnt from like a person's. "
+        "Off: only a person's changes are learnt from. Every change still makes the room stand down."
+    )
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.house_value)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_set(False)

@@ -22,6 +22,7 @@ from .const import (
     DEFAULTS,
     DOMAIN,
     EVENT_ARRIVAL_EXPIRED,
+    HOUSE_SETTINGS,
     SIGNAL_GLOBAL_UPDATE,
     STORAGE_KEY_GLOBAL,
     STORAGE_VERSION,
@@ -57,6 +58,7 @@ class GlobalState:
         self.active = True
         self.paused = False
         self.owner_entry_id: str | None = None
+        self.settings: dict[str, Any] = {}  # D90: house values set on the Hearth device, by key
         self.arrival: ArrivalRequest | None = None  # D70: somebody is expected; saved only while there is one
         self._arrival_timer: CALLBACK_TYPE | None = None
         self._arrival_timer_at: datetime | None = None
@@ -67,9 +69,13 @@ class GlobalState:
         self.active = bool(data.get("active", True))
         self.paused = bool(data.get("paused", False))  # a 0.6.x store has no "paused": off
         self.arrival = ArrivalRequest.from_dict(data.get("arrival"))
+        stored = data.get("settings") or {}
+        self.settings = {key: stored[key] for key in HOUSE_SETTINGS if key in stored}
 
     async def _async_changed(self, reason: str) -> None:
         saved: dict[str, Any] = {"active": self.active, "paused": self.paused}
+        if self.settings:
+            saved["settings"] = dict(self.settings)
         if self.arrival is not None:
             saved["arrival"] = self.arrival.to_dict()
         await self._store.async_save(saved)
@@ -80,6 +86,14 @@ class GlobalState:
     async def async_set_active(self, active: bool) -> None:
         self.active = active
         await self._async_changed("global_switch")
+
+    async def async_set_house_setting(self, key: str, value: Any) -> None:
+        """D90: a house value set on the Hearth device. Every room reads it from the next evaluation; a stand-down or
+        preheat already running keeps what it was started with."""
+        value = _coerce(key, value)
+        self.settings[key] = value
+        self.hass.data[DOMAIN]["defaults"][key] = value
+        await self._async_changed("house_setting")
 
     async def async_set_paused(self, paused: bool) -> None:
         """D45: every room goes dormant (or comes back) without handing any Scheduler source back."""
@@ -181,25 +195,50 @@ class GlobalState:
         await self._async_changed("arrival_cancelled")
 
 
+def _coerce(key: str, value: Any) -> Any:
+    """`value` in the type of DEFAULTS[key]. Raises ValueError, TypeError or vol.Invalid if it cannot be."""
+    default = DEFAULTS[key]
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else cv.boolean(value)
+    if isinstance(default, int):
+        return int(value)
+    if isinstance(default, float):
+        return float(value)
+    return str(value)
+
+
 def _merge_defaults(advanced: dict[str, Any]) -> dict[str, Any]:
     merged = dict(DEFAULTS)
     for key, value in (advanced or {}).items():
         if key not in DEFAULTS:
             _LOGGER.warning("hearth.advanced: unknown key %r ignored", key)
             continue
-        default = DEFAULTS[key]
         try:
-            if isinstance(default, bool):
-                merged[key] = value if isinstance(value, bool) else cv.boolean(value)
-            elif isinstance(default, int):
-                merged[key] = int(value)
-            elif isinstance(default, float):
-                merged[key] = float(value)
-            else:
-                merged[key] = str(value)
+            merged[key] = _coerce(key, value)
         except (ValueError, TypeError, vol.Invalid):
-            _LOGGER.warning("hearth.advanced: invalid value %r for %s; keeping default %r", value, key, default)
+            _LOGGER.warning("hearth.advanced: invalid value %r for %s; keeping default %r", value, key, DEFAULTS[key])
     return merged
+
+
+def _apply_house_settings(defaults: dict[str, Any], advanced: dict[str, Any], settings: dict[str, Any]) -> None:
+    """D90: values set on the Hearth device win over `hearth: advanced:`. Say so once at startup, so a YAML edit that
+    seems to do nothing is explained in the log."""
+    for key, value in list(settings.items()):
+        try:
+            value = _coerce(key, value)
+        except (ValueError, TypeError, vol.Invalid):
+            _LOGGER.warning("Hearth: stored house value %r for %s is invalid; ignored", value, key)
+            settings.pop(key)
+            continue
+        settings[key] = value
+        if key in (advanced or {}) and defaults[key] != value:
+            _LOGGER.info(
+                "hearth.advanced: %s is %r in the YAML but %r is set on the Hearth device; the device value is used",
+                key,
+                defaults[key],
+                value,
+            )
+        defaults[key] = value
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -209,6 +248,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     forecast = ForecastManager(hass, timedelta(minutes=float(defaults["forecast_refresh_interval_min"])))
     global_state = GlobalState(hass)
     await global_state.async_load()
+    yaml_defaults = dict(defaults)
+    _apply_house_settings(defaults, advanced, global_state.settings)
 
     def resolve_weather(configured: str | None) -> str | None:
         """Per-room weather entity, else any other room's, else the first weather entity."""
@@ -223,6 +264,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     hass.data[DOMAIN] = {
         "defaults": defaults,
+        "yaml_defaults": yaml_defaults,  # D90: before the house values set on the device, for their attributes
         "forecast": forecast,
         "global": global_state,
         "rooms": {},

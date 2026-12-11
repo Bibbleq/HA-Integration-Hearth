@@ -32,6 +32,8 @@ def _running_mean_attrs(room: HearthRoom) -> dict[str, Any]:
     rm = room.running_mean
     return {
         "t_rm_day": rm.t_rm_day,
+        # D88: what the comfort offset uses (today's outdoor so far blended in); the state stays the day-by-day T_rm
+        "t_rm_effective": round(v, 3) if (v := room.comfort_running_mean(dt_util.utcnow())) is not None else None,
         "seeded_at": rm.seeded_at,
         "seed_hold_active": room.seed_hold_active,
         "frozen": rm.frozen,
@@ -223,7 +225,7 @@ def _next_block_state(room: HearthRoom) -> str | None:
         est = dt_util.as_local(plan.start).strftime("%H:%M")
         if plan.latched:
             return f"{nxt.preset} by {when}, preheating since {est}"
-        return f"{nxt.preset} by {when}, preheat est. {est}"
+        return f"{nxt.preset} by {when}, preheat est. {est}{' (capped)' if plan.capped else ''}"
     if nxt.block.warm_by:
         return f"{nxt.preset} by {when}"
     return f"{nxt.preset} at {when}"
@@ -256,6 +258,15 @@ def _next_block_attrs(room: HearthRoom) -> dict[str, Any]:
         "preheat_rate_learned": plan.learned if plan else None,
         "preheat_outdoor_forecast": plan.t_out if plan else None,
         "preheat_solar_discount": plan.solar_discount if plan else None,
+        # D86: why the lead is what it is
+        "preheat_lead_min_uncapped": round(plan.lead_min_uncapped, 1) if plan else None,
+        "preheat_capped": plan.capped if plan else None,
+        "preheat_max_min": plan.max_preheat_min if plan else room.const("max_preheat_min"),
+        "preheat_safety_factor": round(plan.safety_factor, 3) if plan else None,
+        "preheat_rate_basis": rate_basis(room.warming_model, plan.learned, int(room.const("min_learning_runs"))) if plan else None,
+        "preheat_rate_max": room.const("rate_max"),
+        "preheat_latch_capped": (room.preheat_latch() or {}).get("capped"),
+        "comfort_target": room.comfort.quantised if room.comfort else None,
         "applied_block": room.sched.get("applied_key"),
         "applied_by": room.sched.get("applied_by"),
         "schedule": room.schedule_model.to_dict(),
@@ -373,8 +384,53 @@ PHASE4_SENSORS: tuple[HearthSensorDescription, ...] = (
 )
 
 
+# D89: how well Hearth heats the room. Measurements with long-term statistics, so a week's trend is one graph.
+PERFORMANCE_SENSORS: tuple[HearthSensorDescription, ...] = (
+    HearthSensorDescription(
+        key="arrival_error",
+        translation_key="arrival_error",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        icon="mdi:clock-alert-outline",
+        value_fn=lambda r: r.arrival_error(),
+        attrs_fn=lambda r: r.arrival_attrs(),
+    ),
+    HearthSensorDescription(
+        key="overshoot",
+        translation_key="overshoot",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+        icon="mdi:thermometer-chevron-up",
+        value_fn=lambda r: r.overshoot(),
+        attrs_fn=lambda r: r.overshoot_attrs(),
+    ),
+    HearthSensorDescription(
+        key="heat_loss_rate",
+        translation_key="heat_loss_rate",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="1/h",
+        suggested_display_precision=3,
+        icon="mdi:home-thermometer-outline",
+        value_fn=lambda r: r.heat_loss(),
+        attrs_fn=lambda r: r.heat_loss_attrs(),
+    ),
+    HearthSensorDescription(
+        key="heating_per_degree_day",
+        translation_key="heating_per_degree_day",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="min/DD",
+        suggested_display_precision=0,
+        icon="mdi:fire-circle",
+        value_fn=lambda r: r.heating_per_degree_day(),
+        attrs_fn=lambda r: r.heating_per_degree_day_attrs(),
+    ),
+)
+
+
 def all_descriptions() -> tuple[HearthSensorDescription, ...]:
-    return PHASE1_SENSORS + PHASE2_SENSORS + PHASE3_SENSORS + PHASE4_SENSORS
+    return PHASE1_SENSORS + PHASE2_SENSORS + PHASE3_SENSORS + PHASE4_SENSORS + PERFORMANCE_SENSORS
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
