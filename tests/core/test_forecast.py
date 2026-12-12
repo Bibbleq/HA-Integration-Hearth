@@ -172,28 +172,28 @@ def test_skip_abort_forecast_shortfall_needs_all_three():
 
 def test_decide_setback():
     d = decide_setback(
-        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=15.0, setback_reduction=1.0, ceiling=22.0
+        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0
     )
     assert d.reduce and d.eco_target == 16.0 and d.reason == "cold_morning"
     d = decide_setback(
-        forecast_fresh=True, coldest_morning=3.0, cold_morning_threshold=2.0, eco_base=15.0, setback_reduction=1.0, ceiling=22.0
+        forecast_fresh=True, coldest_morning=3.0, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0
     )
     assert not d.reduce and d.reason == "morning_mild"
     assert (
         decide_setback(
-            forecast_fresh=False, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=15.0, setback_reduction=1.0, ceiling=22.0
+            forecast_fresh=False, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0
         ).reason
         == "forecast_stale"
     )
     assert (
         decide_setback(
-            forecast_fresh=True, coldest_morning=None, cold_morning_threshold=2.0, eco_base=15.0, setback_reduction=1.0, ceiling=22.0
+            forecast_fresh=True, coldest_morning=None, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0
         ).reason
         == "no_morning_forecast"
     )
     assert (
         decide_setback(
-            forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=None, setback_reduction=1.0, ceiling=22.0
+            forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=None, max_raise=2.0, ceiling=22.0
         ).reason
         == "no_eco_base"
     )
@@ -201,11 +201,11 @@ def test_decide_setback():
 
 def test_decide_setback_ceiling_is_hard():
     d = decide_setback(
-        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=21.5, setback_reduction=1.0, ceiling=22.0
+        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=21.5, max_raise=2.0, ceiling=22.0
     )
     assert d.reduce and d.eco_target == 22.0
     d = decide_setback(
-        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=22.0, setback_reduction=1.0, ceiling=22.0
+        forecast_fresh=True, coldest_morning=-1.0, cold_morning_threshold=2.0, eco_base=22.0, max_raise=2.0, ceiling=22.0
     )
     assert not d.reduce and d.reason == "no_headroom"
 
@@ -213,7 +213,104 @@ def test_decide_setback_ceiling_is_hard():
 @pytest.mark.parametrize("eco_base", [10.0, 15.0, 21.9, 22.0, 25.0])
 def test_decide_setback_never_above_ceiling(eco_base):
     d = decide_setback(
-        forecast_fresh=True, coldest_morning=-5.0, cold_morning_threshold=2.0, eco_base=eco_base, setback_reduction=1.0, ceiling=22.0
+        forecast_fresh=True, coldest_morning=-5.0, cold_morning_threshold=2.0, eco_base=eco_base, max_raise=2.0, ceiling=22.0
     )
     if d.reduce:
         assert d.eco_target <= 22.0
+
+
+# ------------------------------------------------------------------ D91: the sized setback
+
+
+def sized(rate, *, eco_base=17.0, target=21.0, ceiling=22.0, max_raise=2.0, coldest=2.0, **extra):
+    """A learnt room: comfort 21.0, 120-minute limit, safety 1.15 unless said otherwise."""
+    return decide_setback(
+        forecast_fresh=True,
+        coldest_morning=coldest,
+        cold_morning_threshold=-50.0,  # the threshold never gates a learnt room
+        eco_base=eco_base,
+        max_raise=max_raise,
+        ceiling=ceiling,
+        learned=True,
+        target=target,
+        warm_by="2026-12-12T07:00:00+00:00",
+        rate=rate,
+        safety_factor=1.15,
+        max_preheat_min=120.0,
+        **extra,
+    )
+
+
+def test_the_issue_table_is_the_worked_example():
+    fast = sized(2.4, coldest=8.0)
+    assert not fast.reduce and fast.reason == "recovery_fits" and fast.eco_target is None
+    assert fast.start_needed == pytest.approx(16.83, abs=0.01)
+    mid = sized(2.0, coldest=2.0)
+    assert mid.reduce and mid.reason == "recovery_sized" and mid.eco_target == 17.5
+    slow = sized(1.5, coldest=-3.0)
+    assert slow.reduce and slow.reason == "recovery_sized" and slow.eco_target == 18.5
+    assert slow.rate_used == 1.5 and slow.rate_basis == "learned" and slow.max_preheat_min_used == 120.0
+    assert slow.warm_by_block == "2026-12-12T07:00:00+00:00" and not slow.raise_limited
+
+
+def test_the_raise_rounds_up_to_the_setpoint_step():
+    assert sized(1.5).eco_target == 18.5  # start 18.39 -> 18.5
+    assert sized(1.4).eco_target == 19.0  # start 18.65 -> 19.0, not 18.5
+    assert sized(1.9).eco_target == 18.0  # start 17.61 -> 18.0
+    assert sized(2.0).eco_target == 17.5  # start 17.52 is within 0.05 C of 17.5 (D91)
+    assert sized(2.0, step=1.0).eco_target == 18.0
+
+
+def test_the_cap_on_the_raise_is_reported():
+    d = sized(0.7)  # gap 1.22 -> start 19.78 -> 20.0, but eco 17 + 2 = 19
+    assert d.reduce and d.eco_target == 19.0 and d.raise_limited and d.reason == "recovery_sized"
+    assert not sized(1.5).raise_limited
+    assert sized(0.7, max_raise=3.0).eco_target == 20.0 and not sized(0.7, max_raise=3.0).raise_limited
+
+
+def test_the_eco_ceiling_caps_a_sized_raise_without_calling_it_raise_limited():
+    d = sized(0.7, ceiling=18.0)
+    assert d.reduce and d.eco_target == 18.0 and not d.raise_limited
+    d = sized(0.7, eco_base=18.0, ceiling=18.0)
+    assert not d.reduce and d.reason == "no_headroom"
+
+
+def test_a_learnt_room_with_no_warm_by_block_gets_no_raise():
+    d = decide_setback(
+        forecast_fresh=True, coldest_morning=-5.0, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0, learned=True
+    )
+    assert not d.reduce and d.reason == "no_warm_by_block"
+
+
+def test_a_learnt_room_ignores_the_cold_morning_threshold():
+    # 12 C is far above any threshold, yet a very slow room still needs a raise
+    d = sized(0.5, coldest=12.0)
+    assert d.reduce and d.reason == "recovery_sized"
+
+
+def test_an_unlearnt_room_keeps_the_threshold_and_the_fixed_raise():
+    kw = dict(forecast_fresh=True, cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, fallback_raise=1.0, ceiling=22.0)
+    d = decide_setback(coldest_morning=-1.0, **kw)
+    assert d.reduce and d.eco_target == 16.0 and d.reason == "cold_morning" and d.rate_basis == "fallback"
+    assert decide_setback(coldest_morning=3.0, **kw).reason == "morning_mild"
+    assert decide_setback(coldest_morning=-1.0, **{**kw, "eco_base": 22.0}).reason == "no_headroom"
+    assert decide_setback(coldest_morning=-1.0, **{**kw, "fallback_raise": 0.5}).eco_target == 15.5
+
+
+def test_a_stale_or_missing_forecast_changes_nothing_for_a_learnt_room():
+    base = dict(cold_morning_threshold=2.0, eco_base=15.0, max_raise=2.0, ceiling=22.0, learned=True, target=21.0, rate=1.0)
+    assert decide_setback(forecast_fresh=False, coldest_morning=-1.0, **base).reason == "forecast_stale"
+    assert decide_setback(forecast_fresh=True, coldest_morning=None, **base).reason == "no_morning_forecast"
+    assert decide_setback(forecast_fresh=True, coldest_morning=-1.0, **{**base, "eco_base": None}).reason == "no_eco_base"
+
+
+def test_a_longer_preheat_limit_means_a_smaller_raise():
+    short = decide_setback(
+        forecast_fresh=True, coldest_morning=0.0, cold_morning_threshold=0.0, eco_base=15.0, max_raise=5.0, ceiling=22.0,
+        learned=True, target=21.0, rate=1.5, safety_factor=1.15, max_preheat_min=120.0,
+    )
+    long = decide_setback(
+        forecast_fresh=True, coldest_morning=0.0, cold_morning_threshold=0.0, eco_base=15.0, max_raise=5.0, ceiling=22.0,
+        learned=True, target=21.0, rate=1.5, safety_factor=1.15, max_preheat_min=180.0,
+    )
+    assert long.eco_target < short.eco_target

@@ -71,7 +71,7 @@ CONF_RATE_MAX: Final = "rate_max"
 ROOM_CONST_OPTIONS: Final = (CONF_MAX_PREHEAT, CONF_RATE_MAX)
 # D90: house values shown as entities on the Hearth device. A value set there wins over `hearth: advanced:` and DEFAULTS;
 # a room's own option (ROOM_CONST_OPTIONS) still wins over the house value.
-HOUSE_NUMBERS: Final = ("max_preheat_min", "rate_max", "standdown_timeout_min", "trm_today_weight")
+HOUSE_NUMBERS: Final = ("max_preheat_min", "rate_max", "standdown_timeout_min", "trm_today_weight", "setback_max_raise")
 HOUSE_SWITCHES: Final = ("learn_from_automations",)
 HOUSE_SETTINGS: Final = HOUSE_NUMBERS + HOUSE_SWITCHES
 
@@ -176,7 +176,8 @@ DEFAULTS: Final[dict[str, object]] = {
     "skip_preview_time": "21:00",  # local HH:MM: when the next-day skip preview is computed
     "skip_ended_learning_window_min": 120,  # minutes after a skip ends during which bumps count as skip failures
     # 4.3 setback depth
-    "setback_reduction": 1.0,  # C: eco preset raise on cold-morning nights
+    "setback_max_raise": 2.0,  # C: the most a sized cold-morning raise may lift eco above its base (D91; was setback_reduction)
+    "setback_fallback_raise": 1.0,  # C: the fixed raise for a room with no learnt warming rate, when the morning is below its cold-morning number
     "setback_restore_time": "09:00",  # local HH:MM: eco preset restored after morning recovery
     "setback_late_decision_window_min": 120,
     # 4.4 preheat

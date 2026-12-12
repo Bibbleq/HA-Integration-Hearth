@@ -271,6 +271,9 @@
       },
       "house_trm_today_weight": {
         "name": "Today's outdoor weight"
+      },
+      "house_setback_max_raise": {
+        "name": "Largest setback raise"
       }
     },
     "sensor": {

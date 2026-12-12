@@ -5,6 +5,7 @@ Decisions never fetch. They only read a normalised `ForecastCache`.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -224,14 +225,32 @@ def skip_abort_reason(
     return None
 
 
+# D91: a start temperature this close below a setpoint step still rounds to that step (17.52 C is 17.5, not 18.0)
+SETBACK_ROUNDING_TOLERANCE = 0.05
+
+
 @dataclass(frozen=True)
 class SetbackDecision:
-    """Outcome of the bedtime setback-depth test."""
+    """Outcome of the bedtime setback test."""
 
     reduce: bool
     reason: str
     coldest: float | None = None
     eco_target: float | None = None
+    rate_used: float | None = None
+    rate_basis: str | None = None  # "learned" or "fallback"
+    start_needed: float | None = None
+    warm_by_block: str | None = None  # ISO time of the warm-by block sized for
+    raise_limited: bool = False
+    max_preheat_min_used: float | None = None
+    target: float | None = None  # the comfort target the warm-up must reach
+
+
+def round_up_to_step(value: float, step: float, tolerance: float = SETBACK_ROUNDING_TOLERANCE) -> float:
+    """`value` rounded up to the next multiple of `step`, ignoring up to `tolerance` of overshoot."""
+    if step <= 0:
+        return value
+    return round(math.ceil((value - tolerance) / step - 1e-9) * step, 4)
 
 
 def decide_setback(
@@ -240,13 +259,26 @@ def decide_setback(
     coldest_morning: float | None,
     cold_morning_threshold: float,
     eco_base: float | None,
-    setback_reduction: float,
+    max_raise: float,
     ceiling: float,
+    fallback_raise: float = 1.0,
+    learned: bool = False,
+    target: float | None = None,
+    warm_by: str | None = None,
+    rate: float | None = None,
+    safety_factor: float = 1.15,
+    max_preheat_min: float = 120.0,
+    step: float = 0.5,
 ) -> SetbackDecision:
-    """Decide whether to raise the eco preset tonight (spec 4.3).
+    """Decide whether, and by how much, to raise the eco preset tonight (spec 4.3, D91).
 
-    `ceiling` is the hard upper bound for the eco write (band_max, and never
-    above the comfort target when the caller passes that in).
+    A room with a learnt warming rate (`learned`) is sized: the raise is only what tomorrow's first warm-by block
+    needs so that the warm-up fits `max_preheat_min` at the coldest forecast morning temperature, and the cold-morning
+    threshold does not gate it. `target` is the block's comfort target (None: no block), `rate` the warming rate at
+    that target and temperature. A room without one keeps the fixed rule: the threshold, then `fallback_raise`.
+
+    `ceiling` is the hard upper bound for the eco write (band_max, and never above the comfort target when the caller
+    passes that in); `max_raise` caps a sized raise above `eco_base`.
     """
     if not forecast_fresh:
         return SetbackDecision(False, "forecast_stale")
@@ -254,9 +286,32 @@ def decide_setback(
         return SetbackDecision(False, "no_morning_forecast")
     if eco_base is None:
         return SetbackDecision(False, "no_eco_base")
-    if coldest_morning >= cold_morning_threshold:
-        return SetbackDecision(False, "morning_mild", coldest_morning)
-    target = min(eco_base + setback_reduction, ceiling)
-    if target <= eco_base:
-        return SetbackDecision(False, "no_headroom", coldest_morning, eco_base)
-    return SetbackDecision(True, "cold_morning", coldest_morning, target)
+    if not learned:
+        if coldest_morning >= cold_morning_threshold:
+            return SetbackDecision(False, "morning_mild", coldest_morning, rate_basis="fallback")
+        goal = min(eco_base + fallback_raise, ceiling)
+        if goal <= eco_base:
+            return SetbackDecision(False, "no_headroom", coldest_morning, eco_base, rate_basis="fallback")
+        return SetbackDecision(True, "cold_morning", coldest_morning, goal, rate_basis="fallback")
+    if target is None or rate is None:
+        return SetbackDecision(False, "no_warm_by_block", coldest_morning, rate_basis="learned", max_preheat_min_used=max_preheat_min)
+    gap = rate * max_preheat_min / 60.0 / safety_factor
+    start_needed = target - gap
+    shown = dict(
+        coldest=coldest_morning,
+        rate_used=rate,
+        rate_basis="learned",
+        start_needed=round(start_needed, 2),
+        warm_by_block=warm_by,
+        max_preheat_min_used=max_preheat_min,
+        target=target,
+    )
+    if eco_base >= start_needed - SETBACK_ROUNDING_TOLERANCE:
+        return SetbackDecision(False, "recovery_fits", **shown)
+    wanted = round_up_to_step(start_needed, step)
+    cap = eco_base + max_raise
+    limited = wanted > cap + 1e-9
+    goal = min(wanted, cap, ceiling)
+    if goal <= eco_base:
+        return SetbackDecision(False, "no_headroom", eco_target=eco_base, raise_limited=False, **shown)
+    return SetbackDecision(True, "recovery_sized", eco_target=goal, raise_limited=limited and goal >= cap - 1e-9, **shown)
