@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (825 tests at 0.8.2) | green locally; CI to confirm |
+| pytest (843 tests at 0.8.3) | green locally; CI to confirm |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,6 +100,20 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **0.8.3**: the cold-morning setback is sized from each room's warming rate (D91, issue #19). A room with a learnt rate
+  gets eco raised only when tomorrow's first warm-by could not otherwise be reached within its longest preheat, and only
+  by the shortfall, rounded up to 0.5 C and held by `setback_max_raise` (default 2.0 C) and the eco ceiling. Rooms with no
+  learnt rate keep the threshold and a fixed 1.0 C raise (`setback_fallback_raise`). `setback_reduction` is now
+  `setback_max_raise` (the old YAML key still works, with a deprecation warning) and is `number.hearth_largest_setback_raise`
+  on the Hearth device. Tests: `tests/test_sized_setback.py` (9) and 9 new in `tests/core/test_forecast.py`.
+  - To verify live: at 21:30 on a cold night, a slow room (the Living Room) shows `reason: recovery_sized` on
+    `sensor.hearth_<room>_setback_status` with `start_needed`, `eco_chosen` and `rate_used`, and its eco number is raised
+    to `eco_chosen`; a fast room (Main Bedroom, Daniel's) shows `recovery_fits` and no eco write. At 09:00 eco goes back.
+  - A room whose warm-up the maximum raise cannot cover shows `raise_limited: true`; if that is every cold night, raise
+    `number.hearth_largest_setback_raise` or the longest preheat.
+  - A room with no learnt rate yet shows `rate_basis: fallback` and the old reasons (`cold_morning`, `morning_mild`).
+  - A weekend with no morning comfort block shows `no_warm_by_block`.
+  - If `hearth: advanced:` still has `setback_reduction`, the log carries one deprecation warning at startup.
 - **0.8.2**: preheat limits per room and performance figures (D84-D89, issues #12-#17). Found reviewing the 1-4 Dec 2026
   cold snap on the house: the Living Room's 07:00 warm-up held at the 120-minute limit on 4 Dec and arrived about 0.5 C short,
   nothing was learnt from it, and the comfort offset ran a day behind the weather.

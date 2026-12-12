@@ -209,6 +209,12 @@ def _coerce(key: str, value: Any) -> Any:
 
 def _merge_defaults(advanced: dict[str, Any]) -> dict[str, Any]:
     merged = dict(DEFAULTS)
+    if "setback_reduction" in (advanced or {}):
+        # D91: the old key is now the upper limit on a sized raise. Read it once, say so, and let the new key win if both are set.
+        _LOGGER.warning("hearth.advanced: setback_reduction is deprecated; it is now read as setback_max_raise (D91). Rename it")
+        advanced = {k: v for k, v in advanced.items() if k != "setback_reduction"} | (
+            {} if "setback_max_raise" in advanced else {"setback_max_raise": advanced["setback_reduction"]}
+        )
     for key, value in (advanced or {}).items():
         if key not in DEFAULTS:
             _LOGGER.warning("hearth.advanced: unknown key %r ignored", key)
