@@ -108,11 +108,12 @@ warm-ups. Blank uses the house value (below), else 120 minutes and 3.0 C/h. A ro
 way on a cold night needs a longer preheat (the next-block sensor says `(capped)` when the limit held a start back); a
 small room with a big radiator whose warm-ups really run at 5 C/h needs a higher rate, or Hearth starts it too early.
 
-**House values** (on the *Hearth* device, D90). Six values every room shares unless it has its own, changed on the fly:
+**House values** (on the *Hearth* device, D90). Seven values every room shares unless it has its own, changed on the fly:
 
 | Entity | Default | Meaning |
 |---|---|---|
 | `number.hearth_longest_preheat` | 120 min | The house *Longest preheat* (a room's own setting wins) |
+| `number.hearth_longest_arrival_warm_up` | 360 min | The longest warm-up for an expected arrival or a hold with a warm-by time, used when it is longer than the room's longest preheat (D94) |
 | `number.hearth_fastest_warming_rate` | 3.0 C/h | The house *Fastest warming rate* (a room's own setting wins) |
 | `number.hearth_stand_down_length` | 180 min | How long a room is left alone after a change Hearth did not make (or until the next block) |
 | `number.hearth_today_s_outdoor_weight` | 0.4 | How much today's outdoor so far counts towards the comfort offset (D88); 0 is off |
@@ -134,6 +135,7 @@ hearth:
     max_forecast_age_hours: 3
     safety_factor: 1.15
     max_preheat_min: 120       # the house value; number.hearth_longest_preheat and a room's own setting win (D85, D90)
+    arrival_max_preheat_min: 360   # the longest warm-up for an arrival or a hold's warm-by; number.hearth_longest_arrival_warm_up wins (D94)
     trm_today_weight: 0.4      # how much today's outdoor so far counts towards the comfort offset; 0 = off (D88)
     setback_max_raise: 2.0     # C, the most the sized cold-morning setback may raise eco; number.hearth_largest_setback_raise wins (D91; was setback_reduction)
     learn_from_automations: false   # true: learn from automation-made changes too
@@ -158,11 +160,11 @@ Each room is a device named *Hearth \<Room\>*. Diagnostics (read-only):
 | `sensor.hearth_time_to_comfort_max` | The largest `time_to_comfort` of the rooms Hearth is driving (observing rooms are left out), with the room's name in the `room` attribute. Unknown when no room has a value. One for the house, on the *Hearth* device. For an outside automation: "how long would the house take", read while nobody is home |
 | `sensor.hearth_<room>_next_block` | Phase 3: "comfort by 06:30, preheat est. 05:52", then "comfort by 06:30, preheating since 05:52" once preheat has started (D62; attribute `preheat_running`). "(capped)" after the estimate means the longest preheat set the start, not the room (D86). Attributes explain the plan: `preheat_deficit`, `preheat_rate` and `preheat_rate_basis`, `preheat_safety_factor`, `preheat_lead_min` and `preheat_lead_min_uncapped`, `preheat_capped`, `preheat_max_min`, `preheat_rate_max`, `comfort_target`. Also `schedule_source` (`scheduler` / `explicit` / `none`), `source_entities`, `source_blocked_reason` and `derived_at` |
 | `sensor.hearth_<room>_stand_down` | none / until (local timestamp), with cause and the last external change |
-| `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply. `preheat_shortfall` also takes a room that was 0.3 C or more short at warm-by with nobody reacting, at half the weight of a person's override, unless the preheat was held at its limit (D87) |
-| `sensor.hearth_<room>_arrival_error` | How far short of target (positive) or over it (negative) the room was when its last warm-by block started, in C (D89). Attributes: `mean_7d`, `late_7d` (blocks 0.3 C or more short), `capped_7d` (late with the preheat held at its limit), `minutes_to_reach_7d` and the last ten blocks. Observing rooms are left out |
-| `sensor.hearth_<room>_overshoot` | How far past target the room went in the 90 minutes after first reaching it in a warm-by block, in C, with `mean_7d` and `max_7d` |
+| `sensor.hearth_<room>_learning_<bucket>` | Phase 4: decayed mean bias in C per bucket (`preheat_shortfall`, `slope_error`, `skip_failure`, `baseline_error`) with evidence count and the correction that would apply. `preheat_shortfall` also takes a room that was 0.3 C or more short at warm-by with nobody reacting, at half the weight of a person's override, unless the preheat was held at its limit (D87). A room the preheat had at target well before warm-by (5 minutes or more beyond the margin the safety factor is there to give) counts the other way at the same weight, so a correction that late mornings built up can come back down (D92). Neither is switched off by a profile that does not learn from manual changes (D95) |
+| `sensor.hearth_<room>_arrival_error` | How far short of target (positive) or over it (negative) the room was when its last warm-by block started, in C (D89). Attributes: `mean_7d`, `late_7d` (blocks 0.3 C or more short), `early_7d` (blocks the preheat had at target too soon, D92), `capped_7d` (late with the preheat held at its limit), `minutes_to_reach_7d` and the last ten blocks. Observing rooms are left out, and so are blocks that started while Hearth was not running the room (paused, away, a window open, the thermostat off): `not_judged_7d` counts those (D93) |
+| `sensor.hearth_<room>_overshoot` | How far past target the room went in the 90 minutes after first reaching it in a warm-by block, in C, with `mean_7d` and `max_7d`. Blocks that started while Hearth was not running the room are left out (D93) |
 | `sensor.hearth_<room>_heat_loss_rate` | How fast the room cools with no heating, per degree of indoor-outdoor difference (k in 1/h, the median of its last ten stretches of an hour or more). `c_per_hour_at_20c_difference` gives the same figure as degrees lost per hour with the room 20 C warmer than outside |
-| `sensor.hearth_<room>_heating_per_degree_day` | Yesterday's minutes the thermostat reported heating, per degree-day (base 15.5 C). A share of boiler time, not energy; none on a mild day or a day with patchy outdoor readings. `days` lists the last week |
+| `sensor.hearth_<room>_heating_per_degree_day` | Yesterday's minutes the thermostat reported heating, per degree-day (base 15.5 C). A share of boiler time, not energy; none on a mild day, a day with patchy outdoor readings, or a day Hearth was not running the room for more than 12 hours (paused for a trip, the thermostat off; D93). `days` lists the last week |
 | `binary_sensor.hearth_<room>_dormant` | On when Hearth is leaving the room alone, with reason (away / central_frost / window / safety / overpowering / off / unavailable / disabled / paused / no_preset_entities). Observe-only is not a dormant reason; the sensor, the comfort-target sensor and the next-block sensor carry an `observe_only` attribute |
 
 Hearth also fires `hearth_diagnostic` events (seeding, outdoor sensor loss, refused writes, learning imports and
@@ -351,6 +353,12 @@ warms by the ETA; if it is eco and a warm-by block follows, it plans that block 
 schedule has nothing for that hour it does nothing (use a hold for a room wanted warm anyway). Every room has its own
 lead, so a cold bedroom starts earlier than a warm one.
 
+A house that has been empty is colder than a room coming off its night temperature, so a warm-up for the ETA itself is
+not held to the daily *Longest preheat*. It may run as long as *Longest arrival warm-up*
+(`number.hearth_longest_arrival_warm_up`, 360 minutes), or the room's own longest preheat if that is longer (D94). A
+block that follows the ETA keeps the ordinary limit. `sensor.hearth_time_to_comfort_max` says how long the slowest room
+would take from where it is now, for an automation deciding when to call.
+
 **A thermostat that is off** is left alone by default: the room is skipped (no call, no preset, nothing latched) and listed
 under `rooms_skipped` on `binary_sensor.hearth_arrival_expected`. If somebody turns the thermostat on while the arrival
 is still live, the room plans as normal from then. Switch on the room option *Arrival turns the thermostat on if it is
@@ -405,7 +413,7 @@ which rooms have started (`rooms_started`), are waiting (`rooms_waiting`) or wer
 
 `hearth.hold` is an instruction Hearth follows and forgets. It keeps the named rooms on a preset until `until` (or for
 `minutes`, counted from `warm_by` when one is given, otherwise from now). With `warm_by` the room starts at warm-by
-minus its own lead; without it, at once. Schedule blocks that would start inside the hold are skipped, and at the end the
+minus its own lead (up to *Longest arrival warm-up*, as an arrival, D94); without it, at once. Schedule blocks that would start inside the hold are skipped, and at the end the
 room applies whatever block is current. A hold is never learnt from, it works in a paused house, and it survives the
 pause ending. If the house is still paused when it ends, the room goes back to what Hearth found. A person changing the
 room ends the hold (`hearth_hold_ended`, `why: override`), and so does a person's change while a hold with `warm_by` is
@@ -629,7 +637,8 @@ selected profile puts the room back on `Normal`; renaming it keeps it selected.
   (options or profile change, a Home Assistant restart) keeps the profile and its record. If the eco number is
   unavailable at that moment nothing is written and the record is kept, so the value goes back when the room next loads.
 - Manual changes still stand Hearth down, but are only learnt from if the profile says so. Warm-up runs always feed the
-  warming rate.
+  warming rate, and a late or early arrival at warm-by is still learnt from (D95): that is Hearth's reading of its own
+  warm-up, not a manual change.
 - The checks for Scheduler schedules (two schedules claiming a day, an action that is not a preset change, a schedule that
   also drives other rooms) run for every profile and raise *Repairs* when the profile is saved:
   `profile_day_conflict`, `profile_unsupported_action`, `profile_shared_source`.

@@ -1231,14 +1231,14 @@ late with nobody home, or with nobody bothering, taught nothing: on 4 Dec the Li
 preheat target (the latch's target, which carries any solar discount, else the preset's). Short by `self_shortfall_min_c`
 (0.3 C) or more, it adds a `late_arrival` entry to the preheat bucket at `self_shortfall_weight` (0.5, half a person's
 override: Hearth's own reading of its own result), which through the existing bounded multiplier lengthens future leads.
-Not learnt: learning off or a profile that does not learn; schedule or preheat not acting (observing, switched off);
+Not learnt: learning off (and, until D95, a profile that does not learn); schedule or preheat not acting (observing, switched off);
 dormant or a window open; a stand-down, skip, arrival or hold; a change from outside in the last `learn_max_run_min`
 (240), whose own entry says what was wanted. **Not learnt when the start was capped:** the limit, not the warming
 estimate, made the room late, and a bigger safety factor would not start it any earlier (once the limit is raised it would
 overshoot instead). Such a block is recorded, counted on the arrival-error sensor (`capped_7d`) and sent as a
 `late_arrival` diagnostic pointing at the room's longest-preheat setting. This changes issue #13's suggestion of a
-heavier weight for capped starts, for that reason. Early arrivals are not learnt here (overshoot is measured, D89, but does
-not feed a bucket).
+heavier weight for capped starts, for that reason. Early arrivals were not learnt here; D92 adds them. Overshoot after the
+block starts is measured (D89) but does not feed a bucket.
 
 ## D88. Today's outdoor temperature reaches the comfort offset the same day
 
@@ -1258,7 +1258,7 @@ Four sensors per room, all `state_class: measurement` so Home Assistant keeps lo
 
 - **Arrival error** (C): target minus room temperature as each warm-by block starts (D87 records it). Blocks that started
   more than `arrival_observe_window_min` (10) ago when first seen (Home Assistant was down) are not judged. Observing
-  rooms are recorded but left out of the sensor.
+  rooms are recorded but left out of the sensor, and so are blocks that start while Hearth is not running the room (D93).
 - **Overshoot** (C): from the start of a warm-by block, when the room first reaches target (within
   `learn_reach_tolerance`) the peak over the next `overshoot_window_min` (90) is followed; overshoot is the peak above target.
   The block ending first closes it. Minutes to reach target are kept on the record.
@@ -1346,3 +1346,87 @@ The setback sensor gains `rate_used`, `rate_basis` (`learned` or `fallback`), `s
 kept in the setback state, so they survive a restart.
 
 Not in scope: using the heat loss rate (D89) to predict whether the room would cool to eco overnight at all.
+
+## D92. Early arrivals bring the preheat bucket back down
+
+D87 learnt one way only: a room short at warm-by lengthened future leads, and nothing ever shortened them. In the week
+before 23 Dec 2026 the Main Bedroom was at target long before its blocks and 1.2 to 2.6 C over at warm-by, Daniel's 0.9 C
+and Jessica's 0.6 C, and the preheat bucket for each stayed where the last late morning had left it. A correction that can
+only grow is a ratchet, so an early arrival is now the same evidence the other way.
+
+**Measuring it.** While a preheat latch holds, Hearth notes the first evaluation at which the room is within
+`learn_reach_tolerance` of the latch's target (`reached_at` on the latch). As the block starts, `early_min` on the arrival
+record is how many minutes before warm-by that was. Some of that is meant: the safety factor exists to get the room there a
+little ahead. Of a lead of L minutes, `L x (1 - 1 / safety_factor)` is that margin (13.5 minutes of a 103.5-minute lead at
+1.15), and only time at target beyond it is the estimate's error. The margin uses the base safety factor, not the learnt
+multiplier: otherwise a lead lengthened by late arrivals would widen its own allowance and never be called early.
+
+**Learning from it.** Beyond the margin by `self_early_min_min` (5 minutes) or more, the block is an `early_arrival` entry
+in the preheat bucket, direction down, at `self_shortfall_weight` (0.5, as a late arrival). Its magnitude is in degrees so
+that it weighs against late arrivals in the same unit: the excess minutes at the pace the room really warmed (start
+temperature to target over the minutes it took). 1.5 C in 73.5 minutes, 16.5 minutes too soon, is 0.34 C. The bucket's
+existing rules do the rest: three events' worth of evidence pointing one way before any correction (six at half weight), a
+multiplier bounded at 25% either side, applied only with `apply_learned_corrections` on.
+
+The refusals are D87's (learning off, schedule or preheat not acting, a stand-down, skip, arrival or hold, a change from
+outside during the warm-up), with two differences. A capped start is still learnt when it arrives early: the limit did not
+cause that, the estimate did. And only a latch the plan started counts (`why: plan`): a warm-up a boost handed over already
+warm (D63) says nothing about the estimate. A block that is short at warm-by is late, whatever happened before it; late
+and early are never both recorded.
+
+**The storm window.** A late arrival starts the storm window, so that a person's bump soon after is not the same shortfall
+counted twice. An early arrival does not: a person turning the room down on a morning it arrived early was learnt from
+before 0.8.4 and still is. `Ledger.last_entry_at` takes the kinds to skip.
+
+On the arrival-error sensor: `early_7d` counts the blocks (whether or not they were learnt from) and
+`early_threshold_min` is the 5 minutes. Each record carries `early_min` and, when early, `early_excess_min`.
+
+Not in scope: correcting the warming-rate fit itself from these blocks, and learning from overshoot after the block has
+started (a different cause: the valve and the radiator's stored heat, not when the warm-up began).
+
+## D93. The figures leave out blocks and days Hearth was not running the room
+
+Found on 26 Dec 2026, three days into a trip with the house paused and most rooms on frost: the Living Room's arrival
+error read 5.0 C, `mean_7d` 1.95 and `late_7d` 5 of 8. Every one of those was a morning block starting in an empty house
+Hearth had been told to leave alone. Nothing was learnt from them (D87 already refused a dormant room), but the D89 sensors
+judged them, so the figures meant to say how well the warm-ups are going said how cold an unheated house is.
+
+- **Arrivals.** A block that starts while the room is dormant for any reason (paused, away, a window open, the thermostat
+  off or unavailable, central frost) is still recorded, with `dormant` set to the reason, and is left out of the arrival
+  error and overshoot sensors and their 7-day figures. `not_judged_7d` counts them. No overshoot is followed for it.
+  A paused room Hearth is warming on purpose (an arrival or a hold, D70) is judged as before.
+- **Heating per degree-day.** The day's tally counts the minutes Hearth was not running the room (`dormant_min`). A day
+  with more than `tally_max_dormant_min` (720) has no per-degree-day figure: a house on frost heats for next to nothing
+  per degree-day, which would read as a very efficient day. An open window is not counted here. It is part of an ordinary
+  day, and the heating it wastes belongs in the figure.
+- **Heat loss rate** is unchanged: a stretch with no heating is a fair measurement whoever caused it.
+
+Records written before 0.8.4 carry no flag and cannot be told apart afterwards, so the blocks and days already stored from
+a pause stay in the 7-day figures until they are a week old.
+
+## D94. An arrival or a hold may warm up for longer than the daily limit
+
+*Longest preheat* (D85, D90) is sized for a room coming off its night temperature: 120 minutes for the house, more for the
+slow rooms. `hearth.expect_arrival` and a hold with `warm_by` used the same limit, and a house that has been empty for a
+week is much colder than that. On 26 Dec 2026, with the house on its trip settings, the En Suite's time to comfort read 296
+minutes against a 180-minute limit and the Kitchen's 213 against 150: an arrival planned from those would have started on
+time by its own rules and been cold at the ETA.
+
+`arrival_max_preheat_min` (360) is the limit for a warm-up Hearth is told about ahead of time: an arrival planned for the
+ETA itself (`at_eta`) and a hold's warm-by. The limit used is the longer of it and the room's longest preheat, so a room
+given a longer daily limit of its own is never shortened by it. A block that follows the ETA (`next_block`) keeps the
+ordinary limit, because it is planned as normal preheat would plan it. It is the seventh house value on the Hearth device,
+`number.hearth_longest_arrival_warm_up` (30-720 minutes, step 15), with the D90 precedence: device, then
+`hearth: advanced:`, then the default. There is no per-room option: the daily limit already has one, and the larger wins.
+
+Six hours on a preset is the cost of being wrong about an arrival that never comes, and `arrival_hold_min` already bounds
+that from the other side. `sensor.hearth_time_to_comfort_max` stays uncapped, for an automation deciding when to call.
+
+## D95. A profile's learning setting does not stop Hearth learning from its own arrivals
+
+A profile's option is *Learn from manual changes* (D78): a guest turning the dial should not teach Hearth the room's normal
+comfort. D87 read the same flag, so with the holiday profiles on (learning off, because the family's days are different)
+every late arrival was marked `learning_off`. A late or early arrival is not a manual change. It is Hearth's own reading of
+its own warm-up, and the room's radiator warms it no differently under another profile's schedule. Arrival learning (D87,
+D92) now follows the room's override-learning switch only. A person's changes under such a profile are still ignored with
+reason `profile`, exactly as before.
