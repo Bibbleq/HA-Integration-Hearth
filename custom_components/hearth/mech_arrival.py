@@ -223,6 +223,7 @@ class ArrivalMixin(HoldMixin):
             rate_for=rate_for,
             safety_factor=safety,
             max_preheat_min=float(self.const("max_preheat_min")),
+            arrival_max_preheat_min=float(self.const("arrival_max_preheat_min")),
         )
 
     # ------------------------------------------------------------- evaluation

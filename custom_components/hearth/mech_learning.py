@@ -475,7 +475,10 @@ class LearningMixin:
             self._coalesce.update({"entry_at": now, "ctx": ctx, "template": self.ledger.entries[-1]})
 
     def _override_context(self, now: datetime, active_preset: str | None) -> OverrideContext:
-        last_q = self.ledger.last_entry_at()
+        # D92: an early arrival Hearth noted for itself does not start the storm window. A late one does, as before: a
+        # bump soon after it is the same shortfall said twice. A person turning the room down on a morning it arrived
+        # early is saying something else, and was learnt from before early arrivals were recorded.
+        last_q = self.ledger.last_entry_at(skip_kinds=("early_arrival",))
         schedule_on = self.enabled("schedule") and not self.schedule_model.is_empty
         recent_wb = self.schedule_model.recent_warm_by(now, self.tz, timedelta(hours=6)) if schedule_on else None
         since_eta = self.arrival_minutes_since_eta(now)

@@ -274,6 +274,9 @@
       },
       "house_setback_max_raise": {
         "name": "Largest setback raise"
+      },
+      "house_arrival_max_preheat_min": {
+        "name": "Longest arrival warm-up"
       }
     },
     "sensor": {

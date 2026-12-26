@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import patch
 
 from homeassistant.config_entries import ConfigSubentryData
@@ -78,6 +79,10 @@ async def live_room(hass: HomeAssistant, hass_storage, env: FakeScheduler, freez
     """A room driving its Scheduler schedules at `hour` today, with a Guests schedule that is off, as a profile's normally is."""
     env.add(GUESTS_ID, GUEST_ATTRS, state="off")
     today = dt_util.start_of_local_day()
+    if today.weekday() > 4:
+        # The fixture's weekday and weekend schedules differ (comfort all day at a weekend), and these tests are written
+        # for the weekday one: run on a Saturday or Sunday they start from the Friday before.
+        today = dt_util.start_of_local_day(today.date() - timedelta(days=today.weekday() - 4))
     freezer.move_to(local(today, hour, 0))
     seed_store(hass_storage, t_rm=10.0, settings={"schedule": True, **(settings or {})})
     set_vtherm(hass, preset="eco", current=18.0)

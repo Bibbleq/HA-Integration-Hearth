@@ -134,7 +134,9 @@ class HoldMixin:
             early_min_runs=int(self.const("early_rate_min_runs")),
         )
         safety = float(self.const("safety_factor")) * self.learned_safety_factor_multiplier()
-        return lead_minutes(target - current, rate, safety_factor=safety, max_preheat_min=float(self.const("max_preheat_min")))
+        # D94: a hold's warm-by time is a one-off, known ahead, like an arrival: the longer of the two limits
+        limit = max(float(self.const("max_preheat_min")), float(self.const("arrival_max_preheat_min")))
+        return lead_minutes(target - current, rate, safety_factor=safety, max_preheat_min=limit)
 
     async def _start_hold(self, now: datetime, hold: dict[str, Any]) -> None:
         restore = hold.get("restore")

@@ -71,7 +71,14 @@ CONF_RATE_MAX: Final = "rate_max"
 ROOM_CONST_OPTIONS: Final = (CONF_MAX_PREHEAT, CONF_RATE_MAX)
 # D90: house values shown as entities on the Hearth device. A value set there wins over `hearth: advanced:` and DEFAULTS;
 # a room's own option (ROOM_CONST_OPTIONS) still wins over the house value.
-HOUSE_NUMBERS: Final = ("max_preheat_min", "rate_max", "standdown_timeout_min", "trm_today_weight", "setback_max_raise")
+HOUSE_NUMBERS: Final = (
+    "max_preheat_min",
+    "rate_max",
+    "standdown_timeout_min",
+    "trm_today_weight",
+    "setback_max_raise",
+    "arrival_max_preheat_min",
+)
 HOUSE_SWITCHES: Final = ("learn_from_automations",)
 HOUSE_SETTINGS: Final = HOUSE_NUMBERS + HOUSE_SWITCHES
 
@@ -183,6 +190,7 @@ DEFAULTS: Final[dict[str, object]] = {
     # 4.4 preheat
     "safety_factor": 1.15,
     "max_preheat_min": 120,
+    "arrival_max_preheat_min": 360,  # the longest warm-up for an expected arrival or a hold with a warm-by time (D94)
     "rate_min": 0.3,  # C/h
     "rate_max": 3.0,  # C/h
     "default_rate": 1.0,  # C/h until enough clean runs exist
@@ -206,10 +214,12 @@ DEFAULTS: Final[dict[str, object]] = {
     # D87 late arrivals and D89 performance figures
     "arrival_observe_window_min": 10,  # a warm-by block that started longer ago than this (Home Assistant was down) is not judged
     "self_shortfall_min_c": 0.3,  # C short of target at warm-by that counts as late
-    "self_shortfall_weight": 0.5,  # weight of a late arrival Hearth saw itself, against 1.0 for a person's override
+    "self_shortfall_weight": 0.5,  # weight of a late or early arrival Hearth saw itself, against 1.0 for a person's override
+    "self_early_min_min": 5,  # minutes at target before warm-by, beyond the safety margin, that count as early (D92)
     "overshoot_window_min": 90,  # minutes after reaching target in which the peak counts as overshoot
     "tally_max_gap_min": 15,  # the longest gap between evaluations credited to heating time and degree-hours
     "tally_min_coverage_min": 1080,  # minutes of the day with an outdoor reading for a heating-per-degree-day figure
+    "tally_max_dormant_min": 720,  # a day Hearth was not running the room for longer than this has no heating-per-degree-day figure (D93)
     "tally_min_degree_days": 0.5,  # a milder day gives no heating-per-degree-day figure (it would divide by almost nothing)
     "cooling_settle_min": 30,  # minutes after heating stops before the room counts as cooling (the radiator is still warm)
     "cooling_gain_tolerance_c": 0.2,  # C the room may rise above its lowest without heating before the stretch ends
