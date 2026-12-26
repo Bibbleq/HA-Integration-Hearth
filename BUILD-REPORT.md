@@ -115,7 +115,9 @@ real Versatile Thermostat or a real weather integration:
   - D95: late and early arrivals are learnt under a profile whose *Learn from manual changes* is off.
   - Tests: `tests/test_early_arrivals.py` (14) and 2 new in `tests/core/test_arrival.py`. The Scheduler fixture's rooms
     (`tests/test_profiles.py::live_room`) now start from a weekday: four tests written against the weekday schedule
-    failed when run on a Saturday or Sunday, on `main` as well.
+    failed when run on a Saturday or Sunday, on `main` as well (the red CI run on the 0.8.3 merge, 12 Dec).
+  - `requirements_test.txt` pins `habluetooth==7.3.0`: nothing held its version, habluetooth 10 dropped a function
+    Home Assistant 2026.9.3's test fixtures patch, and every HA test failed in setup on CI.
   - To verify live, after the restart:
     1. `number.hearth_longest_arrival_warm_up` is on the Hearth device at 360, `source: default`.
     2. With the house still paused, a room's morning block adds a record with `dormant: paused` (in the room's
