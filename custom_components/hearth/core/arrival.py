@@ -95,6 +95,7 @@ def plan_arrival(
     rate_for: Callable[[float, datetime], float],
     safety_factor: float,
     max_preheat_min: float,
+    arrival_max_preheat_min: float | None = None,
 ) -> ArrivalPlan | None:
     """D70: plan a paused room as if the pause ended at `eta`.
 
@@ -104,8 +105,11 @@ def plan_arrival(
       ask for with a hold.
 
     `target_for(block, warm_by)` gives the preset's temperature (None when the room has no number for it) and
-    `rate_for(target, warm_by)` the room's own warming rate in C/h. The lead is capped at `max_preheat_min`; a start
-    that is already past is returned as it is, for the caller to read as "start now".
+    `rate_for(target, warm_by)` the room's own warming rate in C/h. A following block's lead is capped at
+    `max_preheat_min`, as its normal preheat would be. A warm-up for the ETA itself is capped at
+    `arrival_max_preheat_min` when that is the longer of the two (D94): the daily limit is sized for a room coming off
+    its night temperature, and a house that has been empty is colder than that. A start that is already past is returned
+    as it is, for the caller to read as "start now".
     """
     if current_temp is None or schedule.is_empty:
         return None
@@ -114,6 +118,8 @@ def plan_arrival(
         kind, warm_by = KIND_AT_ETA, eta
         following = schedule.next(block.start, tzinfo)
         release_at = following.start if following is not None else None
+        if arrival_max_preheat_min is not None:
+            max_preheat_min = max(max_preheat_min, arrival_max_preheat_min)
     else:
         following = schedule.next_warm_by(eta, tzinfo)
         if following is None:

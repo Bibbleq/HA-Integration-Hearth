@@ -379,8 +379,12 @@ class Ledger:
             self.entries = [e for e in self.entries if e.bucket != bucket]
             self.buckets[bucket] = BucketStats()
 
-    def last_entry_at(self) -> datetime | None:
-        return self.entries[-1].at if self.entries else None
+    def last_entry_at(self, skip_kinds: tuple[str, ...] = ()) -> datetime | None:
+        """When the newest entry was made, leaving out entries of `skip_kinds`."""
+        for entry in reversed(self.entries):
+            if entry.kind not in skip_kinds:
+                return entry.at
+        return None
 
     def to_dict(self) -> dict:
         return {
