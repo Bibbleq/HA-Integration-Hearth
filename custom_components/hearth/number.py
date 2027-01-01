@@ -155,6 +155,18 @@ HOUSE_DESCRIPTIONS: tuple[HouseNumberDescription, ...] = (
         description="The most the overnight setback may raise a room's eco temperature above its usual value. The raise "
         "itself is sized from the room's warming rate; this is only the limit. Rooms that need no raise get none.",
     ),
+    HouseNumberDescription(
+        key="arrival_max_preheat_min",
+        native_min_value=30,
+        native_max_value=720,
+        native_step=15,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        icon="mdi:home-clock",
+        mode=NumberMode.BOX,
+        description="The longest warm-up for an expected arrival, or for a hold with a warm-by time. Used instead of "
+        "Longest preheat when it is the longer of the two: a house that has been empty is colder than a room coming off "
+        "its night temperature. A block that follows the arrival keeps the ordinary limit.",
+    ),
 )
 
 

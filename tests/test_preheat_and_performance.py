@@ -43,13 +43,15 @@ async def _room_at_4(hass: HomeAssistant, hass_storage, freezer, *, current: flo
     return today, room
 
 
-async def _preheat_until_warm_by(hass, freezer, today, room, *, start: tuple[int, int], temp_at_warm_by: float) -> None:
-    """Let preheat start, warm a little, then reach the 06:30 block at `temp_at_warm_by`."""
+async def _preheat_until_warm_by(
+    hass, freezer, today, room, *, start: tuple[int, int], temp_at_warm_by: float, there_from: tuple[int, int] = (6, 0)
+) -> None:
+    """Let preheat start, warm a little, then reach the 06:30 block at `temp_at_warm_by`, held from `there_from`."""
     await tick(hass, freezer, local(today, *start))
     assert room.preheat_latched
     set_vtherm(hass, preset="comfort", current=temp_at_warm_by - 0.3, target=20.5, outdoor=5.0, hvac_action="heating")
     await hass.async_block_till_done()
-    await tick(hass, freezer, local(today, 6, 0))
+    await tick(hass, freezer, local(today, *there_from))
     set_vtherm(hass, preset="comfort", current=temp_at_warm_by, target=20.5, outdoor=5.0, hvac_action="heating")
     await hass.async_block_till_done()
     await tick(hass, freezer, local(today, 6, 30, 3))
@@ -163,9 +165,10 @@ async def test_an_on_time_arrival_learns_nothing_and_its_overshoot_is_measured(h
 
 async def test_the_next_days_on_time_arrival_is_not_late(hass: HomeAssistant, hass_storage, services, freezer) -> None:
     today, room = await _room_at_4(hass, hass_storage, freezer, current=19.0)
-    await _preheat_until_warm_by(hass, freezer, today, room, start=(4, 47), temp_at_warm_by=20.4)  # within 0.3
+    # within 0.3 of target, and there five minutes ahead: inside the safety margin, so not early either (D92)
+    await _preheat_until_warm_by(hass, freezer, today, room, start=(4, 47), temp_at_warm_by=20.4, there_from=(6, 25))
     record = room.perf["arrivals"][-1]
-    assert record["error"] == pytest.approx(0.1) and "learned" not in record
+    assert record["error"] == pytest.approx(0.1) and "learned" not in record and "early_excess_min" not in record
     assert room.ledger.entries == []
 
 

@@ -18,6 +18,7 @@ from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 from .conftest import VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room
 from .test_arrival import DORMANT, LIVE, NEXT, TURN_ON, paused_room, presets, same, temps  # noqa: F401  (temps is a fixture)
 from .test_forecast_skip import install_weather, local, refresh_forecast
+from .test_house_settings import seed_global
 from .test_pause_and_origin import PAUSED, automation, human, toggle
 from .test_profiles import live_room as scheduler_room
 from .test_profiles import preset_calls
@@ -254,7 +255,9 @@ async def test_an_open_window_makes_the_hold_wait(hass: HomeAssistant, hass_stor
 
 
 async def test_warm_by_starts_the_hold_with_the_rooms_own_lead(hass: HomeAssistant, hass_storage, services, hvac, freezer) -> None:
-    """2.5 C at the default rate is held to the 120 minute cap: warm by 17:00 means start 15:00."""
+    """2.5 C at the default rate is held to the cap, with the arrival limit (D94) set down to the ordinary 120 minutes:
+    warm by 17:00 means start 15:00."""
+    seed_global(hass_storage, {"arrival_max_preheat_min": 120})
     today, room = await live_room(hass, hass_storage, services, freezer, at=(11, 0))
     await hold(hass, preset="comfort", warm_by=local(today, 17, 0).isoformat(), until=local(today, 19, 0).isoformat())
     assert presets(services) == [] and hass.states.get(NEXT).attributes["hold"]["started"] is False

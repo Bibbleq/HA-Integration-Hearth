@@ -17,6 +17,7 @@ from custom_components.hearth.hearth_call import PARENT_CONTEXT_ID
 
 from .conftest import ECO_NUMBER, VTHERM, make_entry, seed_store, set_numbers, set_vtherm, setup_room, vtherm_attrs
 from .test_forecast_skip import local
+from .test_house_settings import seed_global
 from .test_pause_and_origin import PAUSED, human, toggle
 from .test_profiles import live_room as scheduler_room
 from .test_profiles import preset_calls
@@ -84,7 +85,9 @@ async def paused_room(
 async def test_a_paused_room_starts_for_an_arrival_in_time_and_writes_only_preset_and_adaptive(
     hass: HomeAssistant, hass_storage, services, hvac, freezer
 ) -> None:
-    """ETA 21:00 sits in the 17:00 comfort block: warm by 21:00. 2.5 C at the default 1 C/h is held to the 120 min cap."""
+    """ETA 21:00 sits in the 17:00 comfort block: warm by 21:00. 2.5 C at the default 1 C/h is held to the cap, with the
+    arrival limit (D94) set down to the ordinary 120 minutes."""
+    seed_global(hass_storage, {"arrival_max_preheat_min": 120})
     today, room = await paused_room(hass, hass_storage, services, freezer, settings={"adaptive": True, "skip": True, "setback": True}, comfort=20.0)
     room.last_written.clear()  # the adaptive target moved while the room was paused: it is written once the room is started
     await expect(hass, eta_minutes=360, source="eta")

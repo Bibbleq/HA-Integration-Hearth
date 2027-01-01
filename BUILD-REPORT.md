@@ -6,7 +6,7 @@ Python 3.14, hassfest, and HACS validation.
 
 | Check | State |
 |---|---|
-| pytest (843 tests at 0.8.3) | green locally; CI to confirm |
+| pytest (859 tests at 0.8.4) | green locally; CI to confirm |
 | hassfest | green |
 | HACS validation | strict since the repo went public (see D18) |
 
@@ -100,6 +100,39 @@ real Versatile Thermostat or a real weather integration:
 
 ## Changes after the first build
 
+- **0.8.4**: early arrivals, figures that leave out a paused house, and a longer limit for arrivals (D92-D95). Found on
+  26 Dec 2026 with the house paused for a trip: the arrival-error sensors were judging blocks that started in an empty
+  house, the rooms that had been arriving early before the trip had no way to shorten their leads, and an arrival planned
+  from frost would have been held to the daily preheat limit.
+  - D92: a room the preheat had at target before warm-by, by 5 minutes or more beyond the safety factor's margin, is an
+    `early_arrival` entry in the preheat bucket (down, weight 0.5, in degrees at the pace the room warmed). It does not
+    start the storm window. `early_7d` on the arrival-error sensor.
+  - D93: a warm-by block that starts while the room is dormant is recorded with the reason and left out of the arrival
+    error and overshoot sensors (`not_judged_7d`). A day with more than 12 hours dormant has no heating-per-degree-day
+    figure.
+  - D94: `arrival_max_preheat_min` (360), `number.hearth_longest_arrival_warm_up` on the Hearth device, is the limit for
+    an arrival planned for its ETA and for a hold's warm-by, when it is longer than the room's longest preheat.
+  - D95: late and early arrivals are learnt under a profile whose *Learn from manual changes* is off.
+  - Tests: `tests/test_early_arrivals.py` (14) and 2 new in `tests/core/test_arrival.py`. The Scheduler fixture's rooms
+    (`tests/test_profiles.py::live_room`) now start from a weekday: four tests written against the weekday schedule
+    failed when run on a Saturday or Sunday, on `main` as well (the red CI run on the 0.8.3 merge, 12 Dec).
+  - `requirements_test.txt` pins `habluetooth==7.3.0`: nothing held its version, habluetooth 10 dropped a function
+    Home Assistant 2026.9.3's test fixtures patch, and every HA test failed in setup on CI.
+  - To verify live, after the restart:
+    1. `number.hearth_longest_arrival_warm_up` is on the Hearth device at 360, `source: default`.
+    2. With the house still paused, a room's morning block adds a record with `dormant: paused` (in the room's
+       diagnostics download) and `not_judged_7d` goes up by one; `blocks_7d` and the state do not move. The blocks already
+       stored from the pause stay in `mean_7d` and `late_7d` until they are a week old.
+    3. The day after a fully paused day, `sensor.hearth_<room>_heating_per_degree_day` is unknown and that day's entry
+       in `days` has `dormant_min` near 1440 and `per_degree_day: null`.
+    4. `hearth.expect_arrival` into the cold house: `binary_sensor.hearth_arrival_expected` shows the slow rooms
+       (En Suite, Kitchen) starting earlier than their daily longest preheat would allow, none earlier than 360 minutes
+       before the ETA.
+    5. Back home, a room that reaches target well before its block (the Main Bedroom) shows `early_7d` counting up and,
+       with override learning on, `early_arrival` entries in its ledger; `sensor.hearth_<room>_learning_preheat_shortfall`
+       moves down once there is enough evidence. With `apply_learned_corrections` on, `preheat_safety_factor` on the
+       next-block sensor drops below 1.15 and the lead shortens.
+    6. A late arrival with a holiday profile selected is `learned: true`, no longer `not_learned: learning_off`.
 - **0.8.3**: the cold-morning setback is sized from each room's warming rate (D91, issue #19). A room with a learnt rate
   gets eco raised only when tomorrow's first warm-by could not otherwise be reached within its longest preheat, and only
   by the shortfall, rounded up to 0.5 C and held by `setback_max_raise` (default 2.0 C) and the eco ceiling. Rooms with no

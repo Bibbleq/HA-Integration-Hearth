@@ -1,1 +1,5 @@
 pytest-homeassistant-custom-component==0.13.366
+# Home Assistant 2026.9.3's test fixtures patch habluetooth.util.recover_adapter, which habluetooth 10 no longer has.
+# Nothing else holds the version, so pip took the newest and every HA test failed in setup. 7.3.0 is the last version
+# CI ran green with. Drop this line when the pytest-homeassistant-custom-component pin above moves to a newer HA.
+habluetooth==7.3.0

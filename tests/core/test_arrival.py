@@ -39,7 +39,7 @@ def at(hh: int, mm: int = 0, day: int = 0) -> datetime:
     return MON + timedelta(days=day, hours=hh, minutes=mm)
 
 
-def plan(eta, *, schedule=SCHEDULE, current=18.0, target=21.0, rate=1.0, safety=1.0, cap=120.0):
+def plan(eta, *, schedule=SCHEDULE, current=18.0, target=21.0, rate=1.0, safety=1.0, cap=120.0, arrival_cap=None):
     return plan_arrival(
         schedule,
         eta,
@@ -49,6 +49,7 @@ def plan(eta, *, schedule=SCHEDULE, current=18.0, target=21.0, rate=1.0, safety=
         rate_for=lambda t, warm_by: rate,
         safety_factor=safety,
         max_preheat_min=cap,
+        arrival_max_preheat_min=arrival_cap,
     )
 
 
@@ -71,6 +72,22 @@ def test_lead_comes_from_the_rooms_rate_and_is_capped() -> None:
     assert slow.lead_min == 120.0 and slow.start == at(18, 0)
     safe = plan(at(20, 0), rate=3.0, safety=1.5)
     assert safe.lead_min == pytest.approx(90.0)
+
+
+def test_a_warm_up_for_the_eta_itself_may_run_to_the_arrival_limit() -> None:
+    """D94: a house that has been empty is colder than a room coming off its night temperature."""
+    cold = plan(at(20, 0), current=15.0, arrival_cap=360.0)  # 6 C at 1 C/h: exactly the limit
+    assert cold.lead_min == 360.0 and cold.start == at(14, 0)
+    colder = plan(at(20, 0), current=12.0, arrival_cap=360.0)  # 9 h wanted: held to the arrival limit
+    assert colder.lead_min == 360.0
+    mild = plan(at(20, 0), current=18.0, arrival_cap=360.0)  # 3 h: no longer held to the 120-minute daily limit
+    assert mild.lead_min == 180.0
+    assert plan(at(20, 0), current=12.0, cap=480.0, arrival_cap=360.0).lead_min == 480.0  # the longer of the two
+
+
+def test_a_block_that_follows_the_eta_keeps_the_ordinary_limit() -> None:
+    p = plan(at(12, 0), current=15.0, arrival_cap=360.0)  # eco at the ETA: the 17:00 block, as normal preheat would
+    assert p.kind == KIND_NEXT_BLOCK and p.lead_min == 120.0 and p.start == at(15, 0)
 
 
 def test_an_eco_block_at_the_eta_with_a_warm_by_block_following_plans_that_block() -> None:

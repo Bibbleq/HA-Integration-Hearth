@@ -1,4 +1,4 @@
-"""Per-room performance figures and learning from late arrivals (D87, D89)."""
+"""Per-room performance figures and learning from late and early arrivals (D87, D89, D92, D93)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DORMANT_WINDOW, SWITCH_LEARNING, SWITCH_PREHEAT, SWITCH_SCHEDULE
 from .core.override import BUCKET_PREHEAT
-from .core.performance import CoolingStretch, DayTally, heat_loss_rate, mean_or_none, recent
+from .core.performance import CoolingStretch, DayTally, early_arrival, heat_loss_rate, mean_or_none, recent
 from .core.schedule import BlockInstance
 
 ARRIVALS_KEPT = 30
@@ -39,13 +39,29 @@ class PerformanceMixin:
         self.perf["cooling"] = self._cooling.to_dict() if self._cooling else None
         self.perf["tally"] = self._tally.to_dict() if self._tally else None
 
-    # ------------------------------------------------------------- warm-by arrivals (D87, D89)
+    # ------------------------------------------------------------- warm-by arrivals (D87, D89, D92, D93)
+
+    @property
+    def _not_running(self) -> bool:
+        """Hearth is not running the room: dormant for any reason, unless it is warming a paused room on purpose (D70)."""
+        return self.dormant and not self.paused_driving
+
+    def _track_preheat_reach(self, now: datetime) -> None:
+        """D92: note when a room being preheated first reaches its target, so warm-by can tell how early that was."""
+        latch = self.sched.get("preheat")
+        temp = self.snapshot.current_temp
+        if not latch or latch.get("reached_at") or temp is None or latch.get("target") is None:
+            return
+        if temp >= float(latch["target"]) - float(self.const("learn_reach_tolerance")):
+            latch["reached_at"] = now.isoformat()
 
     def _observe_warm_by(self, now: datetime, current: BlockInstance | None) -> None:
         """Called by the schedule as a block becomes current, before the preheat latch for it lets go.
 
         A warm-by block that has just started is an arrival: record how far the room is from target. A room that is
         short and that nobody did anything about teaches the preheat bucket (D87): before, only a person's reaction did.
+        So does one that was at target well before the block (D92). A block that starts while Hearth is not running the
+        room (paused for an empty house, a window open, the thermostat off) is recorded but not judged (D93).
         """
         if current is None or not current.block.warm_by:
             return
@@ -61,6 +77,7 @@ class PerformanceMixin:
         target = float(latch["target"]) if latched and latch.get("target") is not None else self.preheat_target_for(current.preset)
         if temp is None or target is None:
             return
+        reached = _dt(latch.get("reached_at")) if latched else None
         record = {
             "at": now.isoformat(),
             "key": current.key,
@@ -71,23 +88,51 @@ class PerformanceMixin:
             "latched": latched,
             "capped": bool(latch.get("capped")) if latched else False,
             "lead_min": _minutes(_dt(latch.get("started_at")), current.start) if latched else None,
+            # D92: minutes before the block that the preheat had the room at target (None: it had not, or no preheat ran)
+            "early_min": _minutes(reached, current.start) if reached is not None and reached < current.start else None,
             "observing": self.observing,
+            # D93: why Hearth was not running the room as the block started (None: it was). Left out of the sensors
+            "dormant": self.dormant_reason if self._not_running else None,
             "reached_min": 0.0 if temp >= target - float(self.const("learn_reach_tolerance")) else None,
             "overshoot": None,
         }
         arrivals = perf.setdefault("arrivals", [])
         arrivals.append(record)
         del arrivals[:-ARRIVALS_KEPT]
+        if record["dormant"] is not None:
+            return  # nothing Hearth did put the room where it is: no overshoot to follow, nothing to learn
         perf["tracking"] = {"key": current.key, "start": current.start.isoformat(), "target": target, "reached_at": now.isoformat() if record["reached_min"] == 0.0 else None, "peak": temp}
-        self._learn_from_arrival(now, record)
+        self._learn_from_arrival(now, record, latch if latched else None)
 
-    def _learn_from_arrival(self, now: datetime, record: dict[str, Any]) -> None:
-        """D87: a room short of target at warm-by with nobody reacting is a preheat shortfall Hearth saw for itself."""
+    def _early_arrival(self, record: dict[str, Any], latch: dict[str, Any] | None) -> tuple[float, float] | None:
+        """D92: (minutes, degrees) the preheat had the room at target too soon, or None when it was not early."""
+        if latch is None or latch.get("why") != "plan":
+            return None  # a boost handed the room over already warm (D63): that is not the estimate's doing
+        return early_arrival(
+            lead_min=record["lead_min"],
+            early_min=record["early_min"],
+            start_temp=latch.get("start_temp"),
+            target=record["target"],
+            base_safety_factor=float(self.const("safety_factor")),
+            min_excess_min=float(self.const("self_early_min_min")),
+        )
+
+    def _learn_from_arrival(self, now: datetime, record: dict[str, Any], latch: dict[str, Any] | None = None) -> None:
+        """What a warm-by arrival nobody reacted to teaches the preheat bucket.
+
+        D87: a room short of target is a preheat shortfall Hearth saw for itself. D92: a room the preheat had at target
+        well before the block is the same thing the other way, so the bucket can come back down. A profile's learning
+        setting is about what people do to the room and does not switch this off (D95).
+        """
         shortfall = float(record["error"])
-        if shortfall < float(self.const("self_shortfall_min_c")):
+        late = shortfall >= float(self.const("self_shortfall_min_c"))
+        early = None if late else self._early_arrival(record, latch)
+        if early is not None:
+            record["early_excess_min"] = early[0]
+        if not late and early is None:
             return
         reason = None
-        if not self.enabled(SWITCH_LEARNING) or not self.profile_learns:
+        if not self.enabled(SWITCH_LEARNING):
             reason = "learning_off"
         elif not (self.enabled(SWITCH_SCHEDULE) and self.enabled(SWITCH_PREHEAT)):
             reason = "preheat_off"  # observing, or Hearth was not planning the warm-up: the shortfall is not its own
@@ -99,7 +144,7 @@ class PerformanceMixin:
             reason = "not_hearths"
         elif (changed := self.last_external_change_at) is not None and now - changed < timedelta(minutes=float(self.const("learn_max_run_min"))):
             reason = "manual_change"  # someone changed the room during the warm-up: their override says what they wanted
-        elif record["capped"]:
+        elif late and record["capped"]:
             # The longest preheat, not the warming rate, made the room late: a bigger safety factor would not start it
             # any earlier. Shown on the arrival error sensor; the fix is the room's longest-preheat setting (D85).
             reason = "capped"
@@ -114,9 +159,11 @@ class PerformanceMixin:
                 )
             return
         ctx = self._override_context(now, record["preset"])
-        self._add_ledger_entry(
-            now, ctx, 1, shortfall, BUCKET_PREHEAT, float(self.const("self_shortfall_weight")), "late_arrival", record["preset"], raw_magnitude=shortfall
-        )
+        weight = float(self.const("self_shortfall_weight"))
+        if late:
+            self._add_ledger_entry(now, ctx, 1, shortfall, BUCKET_PREHEAT, weight, "late_arrival", record["preset"], raw_magnitude=shortfall)
+        else:
+            self._add_ledger_entry(now, ctx, -1, early[1], BUCKET_PREHEAT, weight, "early_arrival", record["preset"], raw_magnitude=early[1])
         record["learned"] = True
 
     def _track_arrival(self, now: datetime, current: BlockInstance | None) -> None:
@@ -171,7 +218,10 @@ class PerformanceMixin:
         last = _dt(self.perf.get("tally_at"))
         prev_heating = bool(self.perf.get("tally_heating"))
         prev_out = self.perf.get("tally_out")
-        self.perf.update({"tally_at": now.isoformat(), "tally_heating": heating, "tally_out": t_out})
+        prev_dormant = bool(self.perf.get("tally_dormant"))
+        # D93: an open window is part of an ordinary day; a house paused for a trip, or a thermostat that is off, is not
+        dormant = self._not_running and self.dormant_reason != DORMANT_WINDOW
+        self.perf.update({"tally_at": now.isoformat(), "tally_heating": heating, "tally_out": t_out, "tally_dormant": dormant})
         today = dt_util.as_local(now).date().isoformat()
         if last is not None and now > last:
             minutes = min((now - last).total_seconds() / 60.0, float(self.const("tally_max_gap_min")))
@@ -181,7 +231,7 @@ class PerformanceMixin:
                 self._tally_day(local_start.date().isoformat())
                 next_midnight = dt_util.start_of_local_day(local_start) + timedelta(days=1)
                 seg_end = min(now, next_midnight)
-                self._tally.add((seg_end - seg_start).total_seconds() / 60.0, prev_heating, prev_out)
+                self._tally.add((seg_end - seg_start).total_seconds() / 60.0, prev_heating, prev_out, dormant=prev_dormant)
                 seg_start = seg_end
         self._tally_day(today)
 
@@ -197,7 +247,9 @@ class PerformanceMixin:
         if self._tally is None:
             return
         summary = self._tally.summary(
-            min_coverage_min=float(self.const("tally_min_coverage_min")), min_degree_days=float(self.const("tally_min_degree_days"))
+            min_coverage_min=float(self.const("tally_min_coverage_min")),
+            min_degree_days=float(self.const("tally_min_degree_days")),
+            max_dormant_min=float(self.const("tally_max_dormant_min")),
         )
         days = self.perf.setdefault("days", [])
         days[:] = [d for d in days if d.get("day") != summary["day"]]
@@ -252,32 +304,41 @@ class PerformanceMixin:
 
     # ------------------------------------------------------------- read by the sensors
 
+    def _judged_arrivals(self) -> list[dict[str, Any]]:
+        """The warm-by blocks the sensors count: Hearth was running the room (D93) and was not only observing it (D89)."""
+        return [a for a in self.perf.get("arrivals", []) if not a.get("observing") and not a.get("dormant")]
+
     def arrival_error(self) -> float | None:
-        arrivals = [a for a in self.perf.get("arrivals", []) if not a.get("observing")]
+        arrivals = self._judged_arrivals()
         return arrivals[-1]["error"] if arrivals else None
 
     def arrival_attrs(self) -> dict[str, Any]:
         now = dt_util.utcnow()
-        arrivals = [a for a in self.perf.get("arrivals", []) if not a.get("observing")]
+        arrivals = self._judged_arrivals()
         errors = recent(arrivals, now, 7, "error")
         tol = float(self.const("self_shortfall_min_c"))
+        left_out = [a for a in self.perf.get("arrivals", []) if a.get("dormant") and not a.get("observing")]
         return {
             "mean_7d": mean_or_none(errors),
             "late_7d": sum(1 for e in errors if e >= tol),
+            "early_7d": len(recent(arrivals, now, 7, "early_excess_min")),
             "blocks_7d": len(errors),
             "capped_7d": len([a for a in arrivals if a.get("capped") and recent([a], now, 7, "error")]),
+            # D93: blocks that started while Hearth was not running the room (paused, window open, thermostat off)
+            "not_judged_7d": len(recent(left_out, now, 7, "error")),
             "minutes_to_reach_7d": mean_or_none(recent(arrivals, now, 7, "reached_min")),
             "late_threshold": tol,
+            "early_threshold_min": self.const("self_early_min_min"),
             "recent": arrivals[-10:],
         }
 
     def overshoot(self) -> float | None:
-        values = [a for a in self.perf.get("arrivals", []) if a.get("overshoot") is not None and not a.get("observing")]
+        values = [a for a in self._judged_arrivals() if a.get("overshoot") is not None]
         return values[-1]["overshoot"] if values else None
 
     def overshoot_attrs(self) -> dict[str, Any]:
         now = dt_util.utcnow()
-        arrivals = [a for a in self.perf.get("arrivals", []) if not a.get("observing")]
+        arrivals = self._judged_arrivals()
         return {
             "mean_7d": mean_or_none(recent(arrivals, now, 7, "overshoot")),
             "max_7d": max(recent(arrivals, now, 7, "overshoot"), default=None),

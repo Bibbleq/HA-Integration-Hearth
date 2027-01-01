@@ -242,6 +242,7 @@ class ScheduleMixin:
             return
         self.preheat_plan = self._plan_preheat(now)
         current = self.current_block(now)
+        self._track_preheat_reach(now)  # D92
         self._observe_warm_by(now, current)  # D87, D89: before the latch for this block lets go
         self._track_arrival(now, current)
         desired = current
